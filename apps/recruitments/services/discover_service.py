@@ -22,6 +22,9 @@ from datetime import timedelta
 from django.core.cache import cache
 from django.utils import timezone
 
+from apps.recruitments.distances import (
+    DEFAULT_MAX_DISTANCE_KM as _DEFAULT_MAX_DISTANCE_KM,
+)
 from apps.recruitments.selectors.player_context_selectors import (
     PlayerContextSelector,
 )
@@ -57,7 +60,10 @@ SECTION_LIMIT = 10
 
 CLOSING_SOON_DAYS = 7
 NEW_THIS_WEEK_DAYS = 7
-DEFAULT_MAX_DISTANCE_KM = 50
+# Defined in recruitments/distances.py (the trial-alert radius defaults to it
+# too, and the models cannot import this service); re-exported here under its
+# old name.
+DEFAULT_MAX_DISTANCE_KM = _DEFAULT_MAX_DISTANCE_KM
 MAX_DISTANCE_KM_CEILING = 500
 
 # §4: "cache the discover payload per user for 10 minutes; invalidate lazily —

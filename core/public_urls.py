@@ -40,6 +40,7 @@ from core.views.public_profile_views import (
     PublicUserProfileAPIView,
 )
 from core.views.sitemap_views import PublicSitemapURLsAPIView
+from apps.billing.views.billing_views import PublicPlansAPIView
 from apps.cv.views.public_cv_views import PublicCVAPIView
 from apps.recruitments.views.public_recruitment_views import (
     PublicRecruitmentDetailAPIView,
@@ -117,6 +118,12 @@ urlpatterns = [
         'recruitments/<uuid:recruitment_id>',
         PublicRecruitmentDetailAPIView.as_view(),
     ),
+
+    # The pricing page: public plans, their prices and what each includes. Our
+    # own catalog and nothing about any account. Both lists come back empty
+    # while pricing_visible is off in the admin, so an unlaunched price is not
+    # readable here.
+    path('billing/plans', PublicPlansAPIView.as_view()),
 
     # Pre-launch waitlist. The ONLY write on this surface — the point of the
     # thing is that nobody has an account yet — so the create view carries its

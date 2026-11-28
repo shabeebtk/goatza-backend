@@ -41,6 +41,9 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from apps.accounts.models import User
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
+from apps.billing.errors import PlanLimitReached
 from apps.moderation.services.block_guard import is_blocked
 from apps.notifications.services.notification_service import NotificationService
 from apps.organization.models import OrganizationInvite, OrganizationMember
@@ -183,6 +186,15 @@ def _cancel_invites_sent_by(member, now):
         invited_by=member,
         status=OrganizationInvite.Status.PENDING,
     ).update(status=OrganizationInvite.Status.CANCELLED, responded_at=now)
+
+
+def _member_cap(organization) -> int:
+    """The number everybody has: the plan's own number is checked before it."""
+    return entitlements.effective_limit(
+        entitlements.account_for_org(organization),
+        FeatureKey.ORG_MEMBERS,
+        ceiling=MAX_ACTIVE_MEMBERS,
+    )
 
 
 def _has_another_owner(organization, member) -> bool:
@@ -400,22 +412,35 @@ class OrganizationMemberService:
                         organization, target
                     )
 
-                if (
+                active = (
                     OrganizationMember.objects
                     .filter(organization=organization)
-                    .count() >= MAX_ACTIVE_MEMBERS
-                ):
-                    raise OrgMemberError(
-                        "member_limit",
-                        f"An organization can have up to {MAX_ACTIVE_MEMBERS} "
-                        f"members.",
-                    )
-
-                if (
+                    .count()
+                )
+                open_invites = (
                     OrganizationInvite.objects
                     .filter(OrganizationInvite.open_q(), organization=organization)
-                    .count() >= MAX_PENDING_INVITES
-                ):
+                    .count()
+                )
+
+                # The PLAN counts an unanswered invite as a place taken, or a
+                # Free club could have twenty people about to join. The cap
+                # below never did, and still doesn't.
+                entitlements.check_limit(
+                    entitlements.account_for_org(organization),
+                    FeatureKey.ORG_MEMBERS,
+                    active + open_invites,
+                    ceiling=MAX_ACTIVE_MEMBERS,
+                )
+
+                cap = _member_cap(organization)
+                if active >= cap:
+                    raise OrgMemberError(
+                        "member_limit",
+                        f"An organization can have up to {cap} members.",
+                    )
+
+                if open_invites >= MAX_PENDING_INVITES:
                     raise OrgMemberError(
                         "invite_limit",
                         f"You can have up to {MAX_PENDING_INVITES} pending "
@@ -736,15 +761,35 @@ class OrganizationMemberService:
                     "already_member", "You're already a member of this organization."
                 )
 
-            if (
+            active = (
                 OrganizationMember.objects
                 .filter(organization=organization)
-                .count() >= MAX_ACTIVE_MEMBERS
-            ):
+                .count()
+            )
+
+            # Whoever is joining can't upgrade the club, so a full plan is the
+            # club's limit to them (member_limit) and never a PlanError: an
+            # upgrade sheet would be offered to the wrong person.
+            try:
+                entitlements.check_limit(
+                    entitlements.account_for_org(organization),
+                    FeatureKey.ORG_MEMBERS,
+                    active,
+                    ceiling=MAX_ACTIVE_MEMBERS,
+                )
+            except PlanLimitReached:
+                raise OrgMemberError(
+                    "member_limit",
+                    f"{organization.name} can't add more members on its "
+                    f"current plan. Ask an owner to make room.",
+                )
+
+            cap = _member_cap(organization)
+            if active >= cap:
                 raise OrgMemberError(
                     "member_limit",
                     f"{organization.name} has reached its limit of "
-                    f"{MAX_ACTIVE_MEMBERS} members.",
+                    f"{cap} members.",
                 )
 
             now = timezone.now()

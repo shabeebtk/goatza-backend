@@ -4,6 +4,9 @@ from typing import NamedTuple
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
+from apps.organization.models import Organization
 from apps.recruitments.models import (
     Recruitment,
     RecruitmentAnnouncement,
@@ -21,7 +24,11 @@ from apps.recruitments.models import (
 )
 from apps.recruitments.removal import IN_PLAY_STATUSES
 from apps.recruitments.services.announcement_service import AnnouncementService
-from apps.recruitments.tasks import notify_recruitment_removed
+from apps.recruitments.tasks import (
+    match_trial_alerts,
+    notify_recruitment_removed,
+)
+from apps.recruitments.trial_window import trial_not_over_q
 from apps.sports.models import Sport
 from services.location.location_service import LocationService
 from shared.tasks import delete_keys
@@ -151,6 +158,38 @@ class RecruitmentService:
         return location, LocationService.build_denormalized(location)
 
     @staticmethod
+    def _require_active_room(organization, exclude_id=None):
+        """
+        Room for one more trial that is ON, or PlanLimitReached.
+
+        On = active, not deleted and not over (trial_window), of ANY type. An
+        ended trial gives its place back by itself, so nobody has to close one
+        to post the next. There is no code ceiling: without plans this never
+        refuses.
+
+        Caller's transaction, org row locked: two posted together can't both
+        count the last place. ``no_key`` so the lock doesn't hold up unrelated
+        inserts that only reference the org.
+        """
+        Organization.objects.select_for_update(no_key=True).get(
+            id=organization.id
+        )
+        live = Recruitment.objects.filter(
+            trial_not_over_q(),
+            organization=organization,
+            status=Recruitment.Status.ACTIVE,
+            is_deleted=False,
+        )
+        if exclude_id:
+            live = live.exclude(id=exclude_id)
+
+        entitlements.check_limit(
+            entitlements.account_for_org(organization),
+            FeatureKey.ORG_ACTIVE_TRIALS,
+            live.count(),
+        )
+
+    @staticmethod
     @transaction.atomic
     def create_recruitment(actor, validated_data):
 
@@ -184,6 +223,10 @@ class RecruitmentService:
             if status == Recruitment.Status.ACTIVE
             else None
         )
+
+        # A draft is never checked: it isn't on yet, and publishing it is.
+        if status == Recruitment.Status.ACTIVE:
+            RecruitmentService._require_active_room(actor.organization)
 
         # verify every media asset belongs to this org before writing anything
         RecruitmentService._validate_media(actor, media_data)
@@ -249,6 +292,10 @@ class RecruitmentService:
         # nobody has applied yet.
         recruitment.schedule_changed_fields = []
 
+        # Created straight into active IS its first publish.
+        if published_at is not None:
+            RecruitmentService._queue_trial_alerts(recruitment)
+
         return recruitment
 
     @staticmethod
@@ -275,6 +322,15 @@ class RecruitmentService:
         # status is NOT changed here — transitions are a separate task.
         # The serializer has no status field, but pop defensively just in case.
         validated_data.pop("status", None)
+
+        # An ACTIVE trial that is over no longer counts as on
+        # (_require_active_room). New dates can put it back on without its
+        # status changing, so that edit is held to the plan like a reopen —
+        # read BEFORE anything below moves the dates.
+        was_over = (
+            recruitment.status == Recruitment.Status.ACTIVE
+            and recruitment.is_trial_over
+        )
 
         # Applicant-safe edit rules — you can't change the game once people
         # have applied.
@@ -362,6 +418,15 @@ class RecruitmentService:
         schedule_changes = session_sync.changes
         RecruitmentService._sync_trial_window(recruitment)
 
+        # Ended, and these dates put it back on: one more trial that is on.
+        # A refusal raises inside this transaction, so the whole edit rolls
+        # back. A draft, a closed one, or a trial that was not over is never
+        # checked.
+        if was_over and not recruitment.is_trial_over:
+            RecruitmentService._require_active_room(
+                recruitment.organization, exclude_id=recruitment.id
+            )
+
         RecruitmentService._sync_age_categories(
             recruitment, age_categories_data, session_sync.sessions_by_ref
         )
@@ -423,22 +488,51 @@ class RecruitmentService:
                 f"{current_status} to {new_status}."
             )
 
+        # Publishing a draft and reopening a closed one both put one more trial
+        # on, so both are held to the plan.
+        if new_status == Recruitment.Status.ACTIVE:
+            RecruitmentService._require_active_room(
+                recruitment.organization, exclude_id=recruitment.id
+            )
+
         recruitment.status = new_status
         update_fields = ["status"]
 
         # publish side-effect: stamp published_at the first time it goes
         # active (draft→active or closed→active). Never overwrite an
         # existing published_at on reopen.
-        if (
+        first_publish = (
             new_status == Recruitment.Status.ACTIVE
             and recruitment.published_at is None
-        ):
+        )
+        if first_publish:
             recruitment.published_at = timezone.now()
             update_fields.append("published_at")
 
         recruitment.save(update_fields=update_fields)
 
+        # Only the FIRST time it goes live: a reopen keeps its published_at
+        # and tells nobody again.
+        if first_publish:
+            RecruitmentService._queue_trial_alerts(recruitment)
+
         return recruitment
+
+    @staticmethod
+    def _queue_trial_alerts(recruitment):
+        """
+        Tell the players this trial suits (recruitments.match_trial_alerts),
+        after commit. Called at the FIRST publish only: created active, or
+        the first draft → active. Never on an edit, a reopen or a date
+        change. A private trial alerts nobody.
+        """
+        if recruitment.visibility not in (
+            Recruitment.Visibility.PUBLIC,
+            Recruitment.Visibility.FOLLOWERS_ONLY,
+        ):
+            return
+        # enqueue defers to commit itself; no second on_commit here.
+        enqueue(match_trial_alerts, (str(recruitment.id),))
 
     # -----------------------------------------------------------------
     # MODERATION

@@ -5,6 +5,7 @@ on — the same shape as the squads and members screens.
 
 from rest_framework.exceptions import NotFound, PermissionDenied, Throttled
 
+from apps.billing.errors import PlanError, plan_error_response
 from apps.orgpages.errors import PageError
 from core.views.base_views import BaseAPIView
 from utils.errors import error_body
@@ -30,6 +31,9 @@ class PageErrorsMixin:
     """
 
     def handle_exception(self, exc):
+        if isinstance(exc, PlanError):
+            return plan_error_response(exc)
+
         if isinstance(exc, PageError):
             return error_response(exc.code, exc.message, exc.status_code, exc.field)
 

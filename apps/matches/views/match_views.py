@@ -25,7 +25,10 @@ from rest_framework.exceptions import (
 )
 
 from core.views.base_views import BaseAPIView
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
 from apps.matches.models import MatchEntry
+from apps.matches.selectors.insights_selectors import insights, locked_insights
 from apps.matches.selectors.match_selectors import (
     active_stat_fields,
     list_matches,
@@ -177,6 +180,26 @@ def _parse_year(request):
         )
 
     return year
+
+
+def _parse_season(request):
+    """``?season`` — a year, or None for "all" (also when it is absent)."""
+    raw = request.query_params.get("season")
+
+    if raw in (None, "", "all"):
+        return None
+
+    try:
+        season = int(raw)
+    except (TypeError, ValueError):
+        raise ValidationError("season must be a year or all.")
+
+    if season < MIN_YEAR or season > MAX_YEAR:
+        raise ValidationError(
+            f"season must be between {MIN_YEAR} and {MAX_YEAR}, or all."
+        )
+
+    return season
 
 
 def _parse_sport_id(request, *, required=False):
@@ -470,6 +493,46 @@ class MatchSummaryAPIView(BaseAPIView):
                 success=True,
                 data=MatchSummarySerializer(summary).data,
             )
+
+        except (ValidationError, PermissionDenied, NotFound) as e:
+            return _service_error(TAG, e)
+
+        except Exception as e:
+            logger.exception(f"{TAG} | Error | {str(e)}")
+            return response_data(
+                success=False,
+                message="Something went wrong",
+                status_code=500,
+            )
+
+
+class MatchInsightsAPIView(BaseAPIView):
+    """
+    GET /matches/insights ?sport_id= &season=YYYY|all — advanced match stats,
+    the signed-in player's OWN (``person.match_stats``).
+
+    The summary's guard and nothing wider: no username, no other-user path.
+    Locked is still 200 — ``{locked: true, sport_id, season, matches}``, the
+    count for the teaser and no other number. See
+    ``selectors/insights_selectors.py`` for the shape and the per-90 rule.
+    """
+
+    def get(self, request):
+        TAG = "MatchInsightsAPIView"
+        try:
+            user = MatchService.require_player(request.actor)
+            sport_id = _parse_sport_id(request)
+            season = _parse_season(request)
+
+            unlocked = entitlements.is_enabled(
+                entitlements.account_for_user(user), FeatureKey.PERSON_MATCH_STATS
+            )
+            data = (
+                insights(user, sport_id, season)
+                if unlocked
+                else locked_insights(user, sport_id, season)
+            )
+            return response_data(success=True, data=data)
 
         except (ValidationError, PermissionDenied, NotFound) as e:
             return _service_error(TAG, e)

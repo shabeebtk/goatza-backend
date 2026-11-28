@@ -5,7 +5,7 @@ OPT-IN ONLY: a row exists because the academy picked the player. Picking needs
 a candidate (a VERIFIED career entry at this org) who may be featured
 (``is_featurable``: an active account, a public profile, no parent's approval
 outstanding, no block with the org); anyone else is ``not_eligible``, one
-answer for every reason. Max 60.
+answer for every reason. As many as the org's plan allows, 60 at most.
 """
 
 import logging
@@ -13,6 +13,7 @@ import logging
 from django.db import IntegrityError, transaction
 from django.db.models import Max
 
+from apps.billing.catalog import FeatureKey
 from apps.orgpages import constants as C
 from apps.orgpages.errors import PageError, not_eligible, not_found
 from apps.orgpages.models import FeaturedPlayer
@@ -22,6 +23,7 @@ from apps.orgpages.services.guards import (
     lock_page,
     relock_actor,
     require_page_permission,
+    require_room,
 )
 from apps.orgpages.services.public_cache import bust_public_page
 from utils.validations import is_valid_uuid
@@ -73,11 +75,14 @@ class FeaturedPlayerService:
             if entry is None:
                 raise not_eligible()
 
-            if rows.count() >= C.MAX_FEATURED_PLAYERS:
-                raise PageError(
-                    "player_limit",
-                    f"You can feature up to {C.MAX_FEATURED_PLAYERS} players.",
-                )
+            require_room(
+                organization,
+                FeatureKey.ORG_FEATURED_PLAYERS,
+                rows.count(),
+                C.MAX_FEATURED_PLAYERS,
+                "player_limit",
+                "You can feature up to {limit} players.",
+            )
 
             highest = rows.aggregate(highest=Max("order"))["highest"]
             try:

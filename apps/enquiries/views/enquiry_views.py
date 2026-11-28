@@ -6,12 +6,21 @@ errors in ``errors[field]`` (the page's error mixin).
   * The form — public, no account needed, NOT under /public/ (that prefix is
     the allow-list of anonymous READS; this is a write).
   * The inbox — X-Actor: organization, ``enquiries.manage``.
+  * The download — the inbox's people, then ``org.enquiry_tools`` (Pro).
   * The email switch — the person's own, as themselves.
 """
 
+import logging
+from zoneinfo import ZoneInfo
+
+from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework.exceptions import ParseError
 
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
 from apps.enquiries.selectors.inbox_selectors import (
+    export_rows,
     inbox_page,
     org_enquiry,
     unread_count,
@@ -23,11 +32,17 @@ from apps.enquiries.services.inbox_service import (
     EnquiryInboxService,
     require_inbox,
 )
+from apps.enquiries.services.export_service import build_enquiries_workbook
 from apps.enquiries.services.submit_service import EnquirySubmitService
-from apps.enquiries.throttles import EnquirySubmitThrottle
+from apps.enquiries.throttles import EnquiryExportThrottle, EnquirySubmitThrottle
 from apps.orgpages.views.base import PageBaseView, PageErrorsMixin, body_of
 from core.views.base_views import PublicAPIView
 from utils.response import response_data
+from utils.spreadsheets import XLSX_CONTENT_TYPE
+
+logger = logging.getLogger(__name__)
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 class EnquirySubmitAPIView(PageErrorsMixin, PublicAPIView):
@@ -67,15 +82,59 @@ class EnquiryInboxAPIView(PageBaseView):
 
     def get(self, request):
         organization, _ = require_inbox(request.actor)
-        page = inbox_page(organization, request.query_params)
+        now = timezone.now()
+        page = inbox_page(organization, request.query_params, now=now)
         return response_data(
             success=True,
             data={
-                "items": [inbox_item(enquiry) for enquiry in page["items"]],
+                "items": [inbox_item(enquiry, now) for enquiry in page["items"]],
                 "next_cursor": page["next_cursor"],
                 "counts": page["counts"],
             },
         )
+
+
+class EnquiryExportAPIView(PageBaseView):
+    """
+    GET /enquiries/export ?status= &program_id= &location_id= &from= &to=
+    → an .xlsx of the org's enquiries, newest first, at most 5,000 rows.
+
+    ``enquiries.manage`` first, THEN ``org.enquiry_tools``: somebody who may
+    not handle enquiries is told that, not offered a plan that wouldn't help
+    them. A plan refusal is billing's own 403 (the error mixin maps it above
+    everything else), which the client reads from the Blob, exactly as it does
+    for the applicants download.
+
+    20 a day per org (``enquiry_export``), drawn only by holders of
+    ``enquiries.manage``.
+
+    THE AUDIT TRAIL. One INFO line per download: the org, the member and the
+    row count. Never a name, a phone number or an email.
+    """
+
+    throttle_classes = [EnquiryExportThrottle]
+
+    def get(self, request):
+        organization, member = require_inbox(request.actor)
+        entitlements.require(
+            entitlements.account_for_org(organization),
+            FeatureKey.ORG_ENQUIRY_TOOLS,
+        )
+
+        rows = export_rows(organization, request.query_params)
+        content = build_enquiries_workbook(rows)
+
+        today = timezone.localtime(timezone.now(), IST).date().isoformat()
+        filename = f"enquiries-{organization.username}-{today}.xlsx"
+
+        logger.info(
+            "enquiries | export | org=%s | member=%s | rows=%d",
+            organization.id, member.id, len(rows),
+        )
+
+        response = HttpResponse(content, content_type=XLSX_CONTENT_TYPE)
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
 
 
 class EnquiryUnreadCountAPIView(PageBaseView):
@@ -87,7 +146,12 @@ class EnquiryUnreadCountAPIView(PageBaseView):
 
 
 class EnquiryDetailAPIView(PageBaseView):
-    """GET /enquiries/<uuid> · PATCH /enquiries/<uuid> {status?, notes?}"""
+    """
+    GET /enquiries/<uuid> · PATCH /enquiries/<uuid> {status?, notes?, follow_up_at?}
+
+    ``follow_up_at``: an ISO time 1 minute to 90 days ahead sets a reminder
+    (Pro, ``org.enquiry_tools``); null clears it (any plan).
+    """
 
     def get(self, request, enquiry_id):
         organization, _ = require_inbox(request.actor)

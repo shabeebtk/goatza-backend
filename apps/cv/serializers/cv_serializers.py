@@ -12,6 +12,7 @@ its own pinning test — which is exactly what the contact block below is.
 
 from rest_framework import serializers
 
+from apps.cv.design import resolve_design
 from apps.cv.models import PlayerCVSettings
 
 
@@ -55,6 +56,9 @@ CV_CONTACT_KEYS = {"phone"}
 CV_PAYLOAD_ALWAYS_KEYS = {
     "profile",
     "views_count",
+    # The EFFECTIVE design and mark (cv/design.py), never the stored ones.
+    "design",
+    "show_branding",
 }
 
 CV_PAYLOAD_OPTIONAL_KEYS = {
@@ -86,6 +90,11 @@ class CVSettingsSerializer(serializers.ModelSerializer):
 
     username = serializers.SerializerMethodField()
     is_public_profile = serializers.SerializerMethodField()
+    # ``design`` / ``show_branding`` are what the owner STORED; the three below
+    # are what the CV shows now (cv/design.py), and whether designs are locked.
+    effective_design = serializers.SerializerMethodField()
+    effective_show_branding = serializers.SerializerMethodField()
+    designs_locked = serializers.SerializerMethodField()
 
     class Meta:
         model = PlayerCVSettings
@@ -96,6 +105,11 @@ class CVSettingsSerializer(serializers.ModelSerializer):
             "show_career",
             "show_achievements",
             "show_highlights",
+            "design",
+            "show_branding",
+            "effective_design",
+            "effective_show_branding",
+            "designs_locked",
             "views_count",
             "username",
             "is_public_profile",
@@ -105,6 +119,15 @@ class CVSettingsSerializer(serializers.ModelSerializer):
 
     def get_username(self, obj):
         return obj.user.username
+
+    def get_effective_design(self, obj):
+        return resolve_design(obj)["effective_design"]
+
+    def get_effective_show_branding(self, obj):
+        return resolve_design(obj)["effective_show_branding"]
+
+    def get_designs_locked(self, obj):
+        return resolve_design(obj)["designs_locked"]
 
     def get_is_public_profile(self, obj):
         profile = getattr(obj.user, "profile", None)
@@ -127,6 +150,12 @@ class CVSettingsUpdateSerializer(serializers.Serializer):
     show_career = serializers.BooleanField(required=False)
     show_achievements = serializers.BooleanField(required=False)
     show_highlights = serializers.BooleanField(required=False)
+    design = serializers.ChoiceField(
+        choices=PlayerCVSettings.Design.choices,
+        required=False,
+        error_messages={"invalid_choice": "Choose classic, pitch or minimal."},
+    )
+    show_branding = serializers.BooleanField(required=False)
 
     def validate(self, attrs):
         if not attrs:

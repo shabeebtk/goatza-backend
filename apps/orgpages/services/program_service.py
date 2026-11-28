@@ -12,9 +12,10 @@ import logging
 from django.db import transaction
 from django.db.models import Max
 
+from apps.billing.catalog import FeatureKey
 from apps.organization.models import OrganizationLocation, OrganizationSport
 from apps.orgpages import constants as C
-from apps.orgpages.errors import PageError, invalid, no_sport, not_found
+from apps.orgpages.errors import invalid, no_sport, not_found
 from apps.orgpages.models import Program
 from apps.orgpages.services.cleaning import (
     clean_bool,
@@ -29,6 +30,7 @@ from apps.orgpages.services.guards import (
     lock_page,
     relock_actor,
     require_page_permission,
+    require_room,
 )
 from apps.orgpages.services.public_cache import bust_public_page
 from utils.validations import is_valid_uuid
@@ -190,10 +192,14 @@ class ProgramService:
             relock_actor(member)
 
             existing = Program.objects.filter(organization=organization)
-            if existing.count() >= C.MAX_PROGRAMS:
-                raise PageError(
-                    "program_limit", f"You can add up to {C.MAX_PROGRAMS} programs."
-                )
+            require_room(
+                organization,
+                FeatureKey.ORG_PROGRAMS,
+                existing.count(),
+                C.MAX_PROGRAMS,
+                "program_limit",
+                "You can add up to {limit} programs.",
+            )
 
             program = Program(organization=organization, currency="INR")
             _apply(program, cleaned)

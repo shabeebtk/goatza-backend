@@ -2,8 +2,9 @@
 Write path for player highlights (HIGHLIGHTS_SPEC.md §1, §2).
 
 Views stay thin: they pass ``request.actor`` and the raw payload straight in and
-every rule is applied here — players only, at most 10 active clips each, at most
-90 seconds per clip, ownership on edit/reorder/delete.
+every rule is applied here — players only, as many active clips as the player's
+plan allows (apps.billing; 10 today) and never more than 30, at most 90 seconds
+per clip, ownership on edit/reorder/delete.
 
 The spec sketches these as ``create_highlight(user, ...)``, but the first
 argument is the resolved ``core.actor.Actor``, not a User: "players only" is not
@@ -17,6 +18,7 @@ Failures raise DRF exceptions, so the message reaches the client unchanged:
   * NotFound (404)         — no such live highlight
   * ValidationError (400)  — everything else (cap reached, clip too long, not a
     video, not your post, malformed reorder)
+  * PlanLimitReached (403) — the player's PLAN is what says no more clips
 """
 
 import uuid
@@ -31,6 +33,8 @@ from rest_framework.exceptions import (
 )
 
 from apps.accounts.models import User
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
 from apps.highlights.models import Highlight, HighlightView
 from apps.highlights.selectors.highlight_selectors import is_recruiter
 from apps.media.constants import JOB_ALREADY_USED_MESSAGE
@@ -50,7 +54,11 @@ class HighlightService:
 
     # Product caps (§1). Enforced here, not in the serializer, so the shell and
     # any future internal caller get the same rules as the API.
-    MAX_HIGHLIGHTS = 10
+    #
+    # The clip cap is a CEILING: no plan goes past it. What a player actually
+    # gets is the plan's number under it (person.highlights in apps.billing),
+    # which is 10 for everyone while plans are off.
+    HARD_MAX_HIGHLIGHTS = 30
     MAX_DURATION_SECONDS = 90
 
     # =================================================================
@@ -118,6 +126,33 @@ class HighlightService:
             )
 
         return highlight
+
+    @staticmethod
+    def _require_room(user, live):
+        """
+        Room for one more clip when the player has ``live``, or the refusal.
+
+        A player whose PLAN is full gets PlanLimitReached; one at the cap that
+        applies to everybody gets the sentence it has always been. Nothing is
+        ever removed: a player over the number keeps every clip.
+        """
+        account = entitlements.account_for_user(user)
+        refused = entitlements.check_limit(
+            account,
+            FeatureKey.PERSON_HIGHLIGHTS,
+            live,
+            ceiling=HighlightService.HARD_MAX_HIGHLIGHTS,
+        )
+        if refused == entitlements.CEILING:
+            limit = entitlements.effective_limit(
+                account,
+                FeatureKey.PERSON_HIGHLIGHTS,
+                ceiling=HighlightService.HARD_MAX_HIGHLIGHTS,
+            )
+            raise ValidationError(
+                f"You already have {limit} "
+                f"highlights. Delete one to add another."
+            )
 
     # =================================================================
     # FIELD CLEANING
@@ -392,12 +427,10 @@ class HighlightService:
             # full is refused NOW, with the same words the create uses.
             # (Re-checked under the lock at publish time, which is the one
             # that holds.)
-            live = Highlight.objects.filter(user=user, is_deleted=False).count()
-            if live >= HighlightService.MAX_HIGHLIGHTS:
-                raise ValidationError(
-                    f"You already have {HighlightService.MAX_HIGHLIGHTS} "
-                    f"highlights. Delete one to add another."
-                )
+            HighlightService._require_room(
+                user,
+                Highlight.objects.filter(user=user, is_deleted=False).count(),
+            )
 
         return {
             "user": user,
@@ -465,11 +498,7 @@ class HighlightService:
                 .values_list("order", flat=True)
             )
 
-            if len(orders) >= HighlightService.MAX_HIGHLIGHTS:
-                raise ValidationError(
-                    f"You already have {HighlightService.MAX_HIGHLIGHTS} "
-                    f"highlights. Delete one to add another."
-                )
+            HighlightService._require_room(user, len(orders))
 
             highlight = Highlight.objects.create(
                 user=user,

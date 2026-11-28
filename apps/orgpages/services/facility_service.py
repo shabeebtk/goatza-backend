@@ -13,6 +13,7 @@ import logging
 from django.db import transaction
 from django.db.models import Max
 
+from apps.billing.catalog import FeatureKey
 from apps.organization.models import OrganizationLocation
 from apps.orgpages import constants as C
 from apps.orgpages.errors import PageError, invalid, not_found
@@ -22,6 +23,7 @@ from apps.orgpages.services.guards import (
     lock_page,
     relock_actor,
     require_page_permission,
+    require_room,
 )
 from apps.orgpages.services.public_cache import bust_public_page
 from shared.tasks import delete_keys
@@ -103,7 +105,10 @@ class FacilityService:
 
     @staticmethod
     def add_photo(actor, location_id, payload):
-        """POST page/facilities/<location_id>/photos ``{photo_url, photo_public_id}``. Max 12."""
+        """
+        POST page/facilities/<location_id>/photos ``{photo_url, photo_public_id}``.
+        As many per branch as the org's plan allows, 12 at most.
+        """
         organization, member = require_page_permission(actor)
         payload = payload if isinstance(payload, dict) else {}
         url, public_id = clean_photo(
@@ -116,11 +121,14 @@ class FacilityService:
 
             location = get_org_location(organization, location_id)
             photos = FacilityPhoto.objects.filter(location=location)
-            if photos.count() >= C.MAX_PHOTOS_PER_LOCATION:
-                raise PageError(
-                    "photo_limit",
-                    f"A location can have up to {C.MAX_PHOTOS_PER_LOCATION} photos.",
-                )
+            require_room(
+                organization,
+                FeatureKey.ORG_FACILITY_PHOTOS,
+                photos.count(),
+                C.MAX_PHOTOS_PER_LOCATION,
+                "photo_limit",
+                "A location can have up to {limit} photos.",
+            )
             if photos.filter(photo_public_id=public_id).exists():
                 raise PageError("already_added", "This photo is already added.")
 

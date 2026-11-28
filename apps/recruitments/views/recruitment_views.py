@@ -2,6 +2,7 @@ import logging
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from core.views.base_views import BaseAPIView
+from apps.billing.errors import PlanError, plan_error_response
 from apps.recruitments.models import Recruitment
 from apps.recruitments.serializers.recruitment_serializers import (
     RecruitmentCreateSerializer, RecruitmentUpdateSerializer,
@@ -76,6 +77,10 @@ class CreateRecruitmentAPIView(BaseAPIView):
                 error=flat["message"],
                 data={"errors": flat["errors"]}
             )
+
+        except PlanError as e:
+            logger.info(f"{TAG} | Plan limit | {e.message}")
+            return plan_error_response(e)
 
         except Exception as e:
             logger.error(
@@ -179,6 +184,10 @@ class UpdateRecruitmentAPIView(BaseAPIView):
                 data={"errors": flat["errors"]}
             )
 
+        except PlanError as e:
+            logger.info(f"{TAG} | Plan limit | {e.message}")
+            return plan_error_response(e)
+
         except Exception as e:
             logger.error(
                 f"{TAG} | Error | {str(e)}"
@@ -269,6 +278,10 @@ class ChangeRecruitmentStatusAPIView(BaseAPIView):
                 error=flat["message"],
                 data={"errors": flat["errors"]}
             )
+
+        except PlanError as e:
+            logger.info(f"{TAG} | Plan limit | {e.message}")
+            return plan_error_response(e)
 
         except Exception as e:
             logger.error(

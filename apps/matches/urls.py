@@ -4,6 +4,7 @@ from apps.matches.views.match_views import (
     CreateMatchAPIView,
     DeleteMatchAPIView,
     MatchDiarySettingsAPIView,
+    MatchInsightsAPIView,
     MatchListAPIView,
     MatchStatFieldsAPIView,
     MatchSummaryAPIView,
@@ -31,6 +32,9 @@ urlpatterns = [
     path('list', MatchListAPIView.as_view()),
     path('upcoming', UpcomingMatchesAPIView.as_view()),
     path('summary', MatchSummaryAPIView.as_view()),
+    # Advanced stats, the owner's alone (Pro: person.match_stats; locked is
+    # a 200 with the count only).
+    path('insights', MatchInsightsAPIView.as_view()),
     # Above nothing in particular — 'summary/<username>' cannot collide with
     # 'summary', and no username can be read as a match id (that route takes a
     # <uuid:> converter).

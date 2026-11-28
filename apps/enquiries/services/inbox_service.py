@@ -1,14 +1,33 @@
 """
-Working an enquiry: its status and the team's notes. ``enquiries.manage``.
+Working an enquiry: its status, the team's notes and a follow-up reminder.
+``enquiries.manage``.
 
 PATCH records who and when for each part that changed. ``closed_at`` is set
 when the status becomes joined or not_interested and cleared when it goes
 back to new or contacted — retention counts from it.
+
+FOLLOW-UP (``follow_up_at``):
+
+  * an ISO datetime more than 1 minute and at most 90 days ahead SETS a
+    reminder: Pro (``org.enquiry_tools``, checked under the enquiry's lock),
+    ``follow_up_by`` = the acting member, ``follow_up_sent_at`` cleared;
+  * ``null`` CLEARS all three — always allowed, any plan;
+  * anything else is 400 ``invalid`` on ``follow_up_at``.
+
+Moving an enquiry to joined or not_interested clears a reminder that hasn't
+fired (in the same PATCH too: a reminder set while closing is cleared). A
+reminder set while on Pro still fires after a downgrade: it was set while
+allowed.
 """
+
+from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
 from apps.enquiries.errors import EnquiryError, enquiry_not_found
 from apps.enquiries.models import NOTES_MAX, Enquiry
 from apps.organization.permissions import OrgPermission
@@ -21,6 +40,35 @@ from utils.validations import is_valid_uuid
 MANAGE = OrgPermission.ENQUIRIES_MANAGE
 SWITCH_TO_PERSONAL_MESSAGE = "Switch to your personal account to do this."
 ACTOR_LOST_MESSAGE = "You can no longer handle this organization's enquiries."
+
+FOLLOW_UP_MIN_AHEAD = timedelta(minutes=1)
+FOLLOW_UP_MAX_AHEAD = timedelta(days=90)
+FOLLOW_UP_MESSAGE = "Choose a time in the next 90 days."
+
+# A sentinel: "the payload said nothing about follow_up_at".
+_UNCHANGED = object()
+
+
+def clean_follow_up_at(value, now):
+    """
+    ``None`` (clear), or an aware datetime more than a minute and at most 90
+    days ahead. Anything else is 400 ``invalid`` on ``follow_up_at``. A time
+    without an offset is refused rather than guessed at: the client sends the
+    device's own zone.
+    """
+    if value is None:
+        return None
+    try:
+        # parse_datetime answers None for a malformed string but RAISES for a
+        # well-formed impossible one ("2026-13-40T10:00").
+        moment = parse_datetime(value) if isinstance(value, str) else None
+    except ValueError:
+        moment = None
+    if moment is None or moment.tzinfo is None:
+        raise invalid(FOLLOW_UP_MESSAGE, "follow_up_at")
+    if not now + FOLLOW_UP_MIN_AHEAD < moment <= now + FOLLOW_UP_MAX_AHEAD:
+        raise invalid(FOLLOW_UP_MESSAGE, "follow_up_at")
+    return moment
 
 
 def require_inbox(actor):
@@ -43,6 +91,9 @@ class EnquiryInboxService:
         notes = None
         if "notes" in payload:
             notes = clean_text(payload.get("notes"), "notes", label="Notes", max_len=NOTES_MAX)
+        follow_up_at = _UNCHANGED
+        if "follow_up_at" in payload:
+            follow_up_at = clean_follow_up_at(payload.get("follow_up_at"), timezone.now())
 
         with transaction.atomic():
             enquiry = (
@@ -57,12 +108,14 @@ class EnquiryInboxService:
 
             now = timezone.now()
             fields = []
+            closing = False
 
             if status is not None and status != enquiry.status:
                 enquiry.status = status
                 enquiry.status_changed_at = now
                 enquiry.status_changed_by = member
                 enquiry.closed_at = now if status in Enquiry.CLOSED_STATUSES else None
+                closing = status in Enquiry.CLOSED_STATUSES
                 fields += ["status", "status_changed_at", "status_changed_by", "closed_at"]
 
             if notes is not None and notes != enquiry.notes:
@@ -71,8 +124,31 @@ class EnquiryInboxService:
                 enquiry.notes_updated_by = member
                 fields += ["notes", "notes_updated_at", "notes_updated_by"]
 
+            if follow_up_at is not _UNCHANGED:
+                if follow_up_at is not None:
+                    # Setting one is Pro; clearing never is. Under the lock,
+                    # after the member's own permission.
+                    entitlements.require(
+                        entitlements.account_for_org(organization),
+                        FeatureKey.ORG_ENQUIRY_TOOLS,
+                    )
+                enquiry.follow_up_at = follow_up_at
+                enquiry.follow_up_by = member if follow_up_at is not None else None
+                enquiry.follow_up_sent_at = None
+                fields += ["follow_up_at", "follow_up_by", "follow_up_sent_at"]
+
+            # Closing it clears a reminder that hasn't fired.
+            if (
+                closing
+                and enquiry.follow_up_at is not None
+                and enquiry.follow_up_sent_at is None
+            ):
+                enquiry.follow_up_at = None
+                enquiry.follow_up_by = None
+                fields += ["follow_up_at", "follow_up_by"]
+
             if fields:
-                enquiry.save(update_fields=[*fields, "updated_at"])
+                enquiry.save(update_fields=[*dict.fromkeys(fields), "updated_at"])
 
         return enquiry
 

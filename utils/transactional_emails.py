@@ -1314,3 +1314,279 @@ def send_enquiry_digest_email(organization, enquiries, total) -> None:
         },
         to_email=recipients,
     )
+
+
+# ---------------------------------------------------------------------
+# Payments (apps/billing) — receipts, reminders, failed renewals, the end
+# of Pro, a cancel. Receipts, never tax invoices: the seller is not
+# GST-registered. No card or UPI detail beyond the already-masked
+# ``method_detail``; amounts as "₹999"; dates in IST.
+# ---------------------------------------------------------------------
+
+BILLING_RECEIPT_TEMPLATE = "emails/billing_receipt.html"
+BILLING_RENEWAL_REMINDER_TEMPLATE = "emails/billing_renewal_reminder.html"
+BILLING_PAYMENT_FAILED_TEMPLATE = "emails/billing_payment_failed.html"
+BILLING_PRO_ENDED_TEMPLATE = "emails/billing_pro_ended.html"
+BILLING_CANCELLED_TEMPLATE = "emails/billing_cancelled.html"
+
+RECEIPT_NOT_INVOICE = "This is a receipt, not a tax invoice."
+PRICES_INCLUDE_TAX = "Prices include all taxes."
+
+_INTERVAL_WORDS = {"month": "Monthly", "year": "Yearly"}
+
+
+def _group_indian(number):
+    """1234567 → "12,34,567": the last three digits, then pairs."""
+    digits = str(number)
+    if len(digits) <= 3:
+        return digits
+    head, tail = digits[:-3], digits[-3:]
+    pairs = []
+    while len(head) > 2:
+        pairs.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        pairs.insert(0, head)
+    return ",".join(pairs + [tail])
+
+
+def format_rupees(paise, currency="INR"):
+    """9900 → "₹99", 799900 → "₹7,999", 9950 → "₹99.50"."""
+    paise = int(paise or 0)
+    rupees, rest = divmod(paise, 100)
+    symbol = "₹" if (currency or "INR").upper() == "INR" else f"{currency} "
+    text = f"{symbol}{_group_indian(rupees)}"
+    return f"{text}.{rest:02d}" if rest else text
+
+
+def format_day(value, with_year=True):
+    """An aware datetime as "25 Nov 2027" (or "12 Jan"), in IST."""
+    if value is None:
+        return ""
+    if timezone.is_naive(value):
+        value = value.replace(tzinfo=datetime_timezone.utc)
+    local = value.astimezone(IST)
+    day = f"{local.day} {_MONTH_ABBR[local.month - 1]}"
+    return f"{day} {local.year}" if with_year else day
+
+
+def billing_recipients(owner):
+    """
+    Who hears about an account's payments. ``owner`` is a Subscription or a
+    Payment. A person: their own address. A club: every active member holding
+    ``billing.manage`` with a live account and an address.
+    """
+    if owner.user_id:
+        user = owner.user
+        if (
+            user is None or not user.is_active or user.deletion_requested_at
+            or not user.email
+        ):
+            return []
+        return [user.email]
+
+    from apps.organization.permissions import (
+        OrgPermission,
+        members_with_permission,
+    )
+
+    emails = (
+        members_with_permission(owner.organization, OrgPermission.BILLING_MANAGE)
+        .filter(user__is_active=True, user__deletion_requested_at__isnull=True)
+        .exclude(user__email="")
+        .exclude(user__email__isnull=True)
+        .order_by("joined_at", "id")
+        .values_list("user__email", flat=True)
+    )
+    return list(dict.fromkeys(emails))
+
+
+def billing_links(owner):
+    """``{billing_url, receipt_base}`` — the person's or the club's pages."""
+    base = shared_email_context()["frontend_base_url"]
+    if owner.user_id:
+        billing = f"{base}/settings/billing"
+    else:
+        billing = f"{base}/organization/admin/{owner.organization_id}/billing"
+    return {"billing_url": billing, "receipt_base": f"{billing}/receipts"}
+
+
+def _billing_footer(owner):
+    if owner.user_id:
+        return "You get this because you pay for a Goatza plan."
+    return (
+        f"You get this because you manage the plan for "
+        f"{owner.organization.name}."
+    )
+
+
+def _send_billing(name, subject, text_body, template, context, owner):
+    """The shared tail of every billing email. Never raises."""
+    try:
+        recipients = billing_recipients(owner)
+        if not recipients:
+            return
+        links = billing_links(owner)
+        footer = _billing_footer(owner)
+        _send(
+            subject=subject,
+            text_body=(
+                f"{text_body}\n\nBilling: {links['billing_url']}\n\n"
+                f"Questions? {settings.BILLING_SUPPORT_EMAIL}\n\n{footer}"
+            ),
+            html_template=template,
+            context={
+                **context,
+                **links,
+                "footer_text": footer,
+                "seller_name": settings.BILLING_SELLER_NAME,
+                "support_email": settings.BILLING_SUPPORT_EMAIL,
+            },
+            to_email=recipients,
+        )
+    except Exception as exc:
+        logger.warning(f"transactional_emails | {name} failed | {exc}")
+
+
+def send_billing_receipt_email(payment) -> None:
+    """"Payment received · ₹999 · Club Pro (Monthly)"."""
+    try:
+        subscription = payment.subscription
+        plan_name = subscription.plan.name if subscription else "Goatza Pro"
+        interval = _INTERVAL_WORDS.get(
+            subscription.interval if subscription else "", ""
+        )
+        product = f"{plan_name} ({interval})" if interval else plan_name
+        amount = format_rupees(payment.amount, payment.currency)
+        paid_on = format_day(payment.paid_at)
+        receipt_url = f"{billing_links(payment)['receipt_base']}/{payment.id}"
+        period = ""
+        if payment.period_start and payment.period_end:
+            period = (
+                f"{format_day(payment.period_start)} – "
+                f"{format_day(payment.period_end)}"
+            )
+    except Exception as exc:
+        logger.warning(f"transactional_emails | billing_receipt failed | {exc}")
+        return
+
+    method_line = (
+        f"Paid with: {payment.method_detail}\n" if payment.method_detail else ""
+    )
+    period_line = f"Period: {period}\n" if period else ""
+    _send_billing(
+        "billing_receipt",
+        subject=f"Payment received · {amount} · {product}",
+        text_body=(
+            f"Thanks, we received {amount} for {product}.\n\n"
+            f"Receipt: {payment.receipt_number}\n"
+            f"Date: {paid_on}\n"
+            f"{period_line}{method_line}\n"
+            f"View receipt: {receipt_url}\n\n"
+            f"{PRICES_INCLUDE_TAX} {RECEIPT_NOT_INVOICE}"
+        ),
+        template=BILLING_RECEIPT_TEMPLATE,
+        context={
+            "amount": amount,
+            "product": product,
+            "receipt_number": payment.receipt_number,
+            "paid_on": paid_on,
+            "period": period,
+            "method_detail": payment.method_detail,
+            "receipt_url": receipt_url,
+            "receipt_not_invoice": RECEIPT_NOT_INVOICE,
+            "prices_include_tax": PRICES_INCLUDE_TAX,
+        },
+        owner=payment,
+    )
+
+
+def send_billing_renewal_reminder_email(subscription) -> None:
+    """"Club Pro renews on 12 Jan for ₹999"."""
+    plan_name = subscription.plan.name
+    amount = format_rupees(subscription.amount, subscription.currency)
+    renews_on = format_day(subscription.next_charge_at, with_year=False)
+    _send_billing(
+        "billing_renewal_reminder",
+        subject=f"{plan_name} renews on {renews_on} for {amount}",
+        text_body=(
+            f"{plan_name} renews on {renews_on} for {amount}. Nothing to do "
+            f"if that's fine. To change or cancel it, open Billing."
+        ),
+        template=BILLING_RENEWAL_REMINDER_TEMPLATE,
+        context={
+            "plan_name": plan_name,
+            "amount": amount,
+            "renews_on": renews_on,
+        },
+        owner=subscription,
+    )
+
+
+def send_billing_payment_failed_email(subscription) -> None:
+    """A renewal failed and is being retried: Pro stays on meanwhile."""
+    plan_name = subscription.plan.name
+    _send_billing(
+        "billing_payment_failed",
+        subject=f"We couldn't renew {plan_name}",
+        text_body=(
+            f"We couldn't renew {plan_name}. We'll try again over the next "
+            f"few days and Pro stays on meanwhile. Check your UPI app or "
+            f"card, or open Billing."
+        ),
+        template=BILLING_PAYMENT_FAILED_TEMPLATE,
+        context={"plan_name": plan_name},
+        owner=subscription,
+    )
+
+
+def send_billing_pro_ended_email(subscription) -> None:
+    """The retries ran out: the account is on Free now. Nothing deleted."""
+    plan_name = subscription.plan.name
+    _send_billing(
+        "billing_pro_ended",
+        subject=f"{plan_name} has ended",
+        text_body=(
+            f"{plan_name} has ended. You're on Free now. Nothing was "
+            f"deleted; you can't add more than the Free limits. Renew "
+            f"anytime from Billing."
+        ),
+        template=BILLING_PRO_ENDED_TEMPLATE,
+        context={"plan_name": plan_name},
+        owner=subscription,
+    )
+
+
+PAID_BY_DELETED_ACCOUNT_LINE = (
+    "It was paid for by an account that has since been deleted, so it won't "
+    "renew. Start Pro again from Billing to keep it."
+)
+
+
+def send_billing_cancelled_email(subscription, paid_by_deleted_account=False) -> None:
+    """"Club Pro is cancelled. It stays on until 25 Nov 2027…".
+
+    ``paid_by_deleted_account``: a club's plan was cancelled because the
+    member whose card or UPI mandate paid for it deleted their account
+    (apps/billing/services/account_closure.py). One extra line says so, in
+    place of the "resume it" nudge.
+    """
+    plan_name = subscription.plan.name
+    until = format_day(subscription.current_period_end)
+    extra = f" {PAID_BY_DELETED_ACCOUNT_LINE}" if paid_by_deleted_account else ""
+    _send_billing(
+        "billing_cancelled",
+        subject=f"{plan_name} is cancelled",
+        text_body=(
+            f"{plan_name} is cancelled. It stays on until {until} and you "
+            f"won't be charged again.{extra}"
+        ),
+        template=BILLING_CANCELLED_TEMPLATE,
+        context={
+            "plan_name": plan_name,
+            "until": until,
+            "paid_by_deleted_account": paid_by_deleted_account,
+            "paid_by_deleted_account_line": PAID_BY_DELETED_ACCOUNT_LINE,
+        },
+        owner=subscription,
+    )

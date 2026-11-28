@@ -1,7 +1,13 @@
 """
 The inbox payloads. AN ALLOW-LIST: every key is written out. These go only to
 members holding enquiries.manage — never to the sender, never to the public.
+
+Both carry the follow-up reminder: ``follow_up_at``, ``follow_up_by_name``
+(the member who set it, or null) and ``follow_up_due`` (set, not sent, and its
+time has come — the same rule as the inbox's ``?follow_up=due``).
 """
+
+from django.utils import timezone
 
 INBOX_MESSAGE_PREVIEW = 120
 
@@ -18,7 +24,16 @@ def _iso(value):
     return value.isoformat() if value else None
 
 
-def inbox_item(enquiry):
+def _follow_up_due(enquiry, now):
+    return (
+        enquiry.follow_up_at is not None
+        and enquiry.follow_up_sent_at is None
+        and enquiry.follow_up_at <= now
+    )
+
+
+def inbox_item(enquiry, now=None):
+    now = now or timezone.now()
     return {
         "id": str(enquiry.id),
         "status": enquiry.status,
@@ -33,6 +48,11 @@ def inbox_item(enquiry):
         "best_time": enquiry.best_time,
         "message": (enquiry.message or "")[:INBOX_MESSAGE_PREVIEW],
         "created_at": _iso(enquiry.created_at),
+        "follow_up_at": _iso(enquiry.follow_up_at),
+        "follow_up_by_name": (
+            _member_name(enquiry.follow_up_by) if enquiry.follow_up_at else None
+        ),
+        "follow_up_due": _follow_up_due(enquiry, now),
     }
 
 

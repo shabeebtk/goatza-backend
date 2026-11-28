@@ -18,6 +18,7 @@ from django.contrib import admin
 from django.urls import path, include
 
 from core.views.health_views import healthz
+from apps.profileviews.views.profile_view_views import ProfileViewListAPIView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -65,6 +66,22 @@ urlpatterns = [
     # but NOT under 'public/': that prefix is an allow-list of anonymous
     # READS, and this is a write with its own per-IP throttle.
     path('enquiries/', include('apps.enquiries.urls')),
+
+    # A coach's or scout's private watchlists (X-Actor: user). No trailing
+    # slashes, like every newer app.
+    path('scouting/', include('apps.scouting.urls')),
+
+    # What the current actor's plan includes. Reads only; the pricing page's
+    # anonymous read is /public/billing/plans.
+    path('billing/', include('apps.billing.urls')),
+
+    # Who viewed your profile, private browsing, and the record call every
+    # signed-in profile open makes. The list is ALSO served without the
+    # trailing slash: `/profile-views?days=` would otherwise be a 301 to
+    # `/profile-views/`, and a redirect answer to a CORS preflight fails the
+    # request outright.
+    path('profile-views', ProfileViewListAPIView.as_view()),
+    path('profile-views/', include('apps.profileviews.urls')),
 
     # No username-shadowing hazard here, unlike cv: the diary hangs off its own
     # top-level prefix rather than under 'user/', so ordering does not matter.

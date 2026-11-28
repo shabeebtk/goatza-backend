@@ -1,0 +1,16 @@
+{% extends "emails/base.html" %}
+{% comment %}
+A subscription was cancelled at the end of its paid period, while it still
+gives access (apps/billing cancel / apply_state, once), or a club's plan was
+cancelled because the member who paid for it deleted their account
+(apps/billing/services/account_closure.py, paid_by_deleted_account).
+
+Context: plan_name, until, billing_url, footer_text, seller_name,
+support_email, paid_by_deleted_account, paid_by_deleted_account_line.
+{% endcomment %}
+{% block preheader %}It stays on until {{ until }} and you won't be charged again.{% endblock %}
+{% block content %}<div style="margin:0 0 12px 0;font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:26px;color:#111111;line-height:1.15;">{{ plan_name }} is cancelled</div><p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#555555;line-height:1.65;">It stays on until <b style='color:#111111;'>{{ until }}</b> and you won't be charged again. {% if paid_by_deleted_account %}{{ paid_by_deleted_account_line }}{% else %}Changed your mind? Resume it from Billing before then.{% endif %}</p><table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 12px 0;">
+  <tr><td style="background-color:#00B562;border-radius:10px;">
+    <a href="{{ billing_url }}" style="display:inline-block;padding:13px 28px;font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:15px;color:#ffffff;text-decoration:none;letter-spacing:0.4px;">Open Billing</a>
+  </td></tr></table>{% endblock %}
+{% block footer_reason %}{{ footer_text }}{% endblock %}

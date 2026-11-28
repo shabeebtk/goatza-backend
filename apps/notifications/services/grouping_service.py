@@ -11,8 +11,11 @@ from apps.notifications.services.notification_service import (
     RECRUITMENT_STATUS_COPY_DEFAULT,
     SQUAD_TYPES,
     enquiry_copy,
+    enquiry_follow_up_copy,
     org_member_copy,
     squad_copy,
+    trial_digest_copy,
+    trial_match_copy,
 )
 
 
@@ -249,6 +252,25 @@ class NotificationGroupingService:
         if notification_type == "enquiry_received":
             # One line on the card: "New enquiry: Aarav, 9 · U12 Football".
             title, body = enquiry_copy(data or {})
+            return f"{title}: {body}"
+
+        if notification_type == "enquiry_follow_up":
+            # One line on the card: "Follow up: Aarav Menon · U12 Football ·
+            # you asked to be reminded".
+            title, body = enquiry_follow_up_copy(data or {})
+            return f"{title} · {body}"
+
+        if notification_type == "trial_match":
+            # One line on the card, the push's two halves joined: "New trial
+            # for you — U17 Trial · Kochi FC · Striker · 12 km".
+            title, body = trial_match_copy(
+                data or {}, names[0] if names else "A club"
+            )
+            return f"{title} · {body}"
+
+        if notification_type == "trial_digest":
+            # Platform-voiced, like publication_failed: no actor, no names.
+            title, body = trial_digest_copy(data or {})
             return f"{title}: {body}"
 
         if notification_type == "publication_failed":

@@ -11,6 +11,8 @@ from apps.recruitments.models import (
     RecruitmentQuestion,
     RecruitmentQuestionOption,
     RecruitmentApplicationAnswer,
+    TrialAlert,
+    TrialAlertSettings,
 )
 
 
@@ -376,5 +378,31 @@ class RecruitmentApplicationAnswerAdmin(
     ]
 
 
+# =========================================================
+# TRIAL ALERTS
+# =========================================================
+
+@admin.register(TrialAlert)
+class TrialAlertAdmin(admin.ModelAdmin):
+    """Read-only: rows are written by the matching task and moved by the
+    claim and the digest, never by hand."""
+
+    list_display = ("user", "recruitment", "channel", "state", "created_at")
+    list_filter = ("channel", "state")
+    search_fields = ("user__username", "user__email", "recruitment__title")
+    raw_id_fields = ("user", "recruitment")
+    ordering = ("-created_at",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
 
 
+@admin.register(TrialAlertSettings)
+class TrialAlertSettingsAdmin(admin.ModelAdmin):
+    list_display = ("user", "enabled", "radius_km", "updated_at")
+    list_filter = ("enabled", "radius_km")
+    search_fields = ("user__username", "user__email")
+    raw_id_fields = ("user",)

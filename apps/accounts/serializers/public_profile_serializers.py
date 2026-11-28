@@ -221,6 +221,10 @@ class PublicUserProfileSerializer(serializers.Serializer):
     positions = serializers.SerializerMethodField()
     primary_sport = serializers.SerializerMethodField()
 
+    # The Pro badge (apps.billing). Says the account is on a paid plan and
+    # nothing else, so it is the same for a minor's stripped payload.
+    is_pro = serializers.BooleanField()
+
     is_minor = serializers.SerializerMethodField()
     is_limited_view = serializers.SerializerMethodField()
 
@@ -496,6 +500,7 @@ PUBLIC_USER_PROFILE_KEYS = {
     "sports",
     "positions",
     "primary_sport",
+    "is_pro",
     "is_minor",
     "is_limited_view",
 }

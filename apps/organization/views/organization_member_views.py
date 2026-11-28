@@ -9,6 +9,7 @@ address is what is checked there, and it is the same whichever hat they wear.
 
 from rest_framework.exceptions import PermissionDenied, Throttled
 
+from apps.billing.errors import PlanError, plan_error_response
 from apps.organization.permissions import member_permissions
 from apps.organization.serializers.organization_member_serializers import (
     InviteCreateSerializer,
@@ -52,6 +53,9 @@ class OrgMemberErrorsMixin:
     """
 
     def handle_exception(self, exc):
+        if isinstance(exc, PlanError):
+            return plan_error_response(exc)
+
         if isinstance(exc, OrgMemberError):
             return _error(exc.code, exc.message, exc.status_code)
 

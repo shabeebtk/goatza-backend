@@ -18,6 +18,7 @@ from rest_framework.exceptions import (
 )
 
 from apps.accounts.models import User
+from apps.billing.errors import PlanError, plan_error_response
 from core.views.base_views import BaseAPIView
 from apps.highlights.models import Highlight
 from apps.highlights.selectors.highlight_selectors import (
@@ -51,8 +52,13 @@ def _service_error(tag, exc):
     """
     Map a service/selector exception onto the standard response envelope:
     ValidationError → 400, PermissionDenied → 403, NotFound → 404. The message
-    the service wrote is what the client reads.
+    the service wrote is what the client reads. A plan refusal has its own 403,
+    with the code and payload the upgrade sheet opens from.
     """
+    if isinstance(exc, PlanError):
+        logger.info(f"{tag} | Plan limit | {exc.message}")
+        return plan_error_response(exc)
+
     if isinstance(exc, ValidationError):
         flat = flatten_validation_error(exc.detail)
         logger.warning(f"{tag} | Validation Error | {flat['message']}")
@@ -146,7 +152,7 @@ class CreateHighlightAPIView(BaseAPIView):
                 ).data,
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except (ValidationError, PermissionDenied, NotFound, PlanError) as e:
             return _service_error(TAG, e)
 
         except Exception as e:

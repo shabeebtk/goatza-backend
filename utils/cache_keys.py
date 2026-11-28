@@ -225,3 +225,29 @@ class CacheKeys:
         to do.
         """
         return f"blocked_ids:{actor_type}:{actor_id}"
+
+    # ── Plans & entitlements (apps/billing) ──────────────────────
+
+    @staticmethod
+    def billing_catalog():
+        """
+        The whole plan catalog (features, plans, plan values, prices, the three
+        launch switches) as ONE entry, so every lookup in a request reads the
+        same moment. Cleared by apps.billing.signals on every change to it.
+        The version is bumped when the entry's shape changes.
+        """
+        return "billing:catalog:v1"
+
+    @staticmethod
+    def billing_account(kind, account_id):
+        """
+        One account's live plan grants and feature overrides. ``kind`` is
+        "person" or "organization". Cleared when one of them is saved or
+        deleted.
+        """
+        return f"billing:acct:{kind}:{account_id}"
+
+    @staticmethod
+    def billing_public_plans():
+        """GET /public/billing/plans. Cleared with billing_catalog."""
+        return "billing:public_plans:v1"

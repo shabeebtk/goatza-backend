@@ -57,6 +57,8 @@ class UserMiniSerializer(serializers.ModelSerializer):
             'name',
             'profile_photo',
             'headline',
+            # The Pro badge: a column on the row already loaded (apps.billing).
+            'is_pro',
         ]
 
 class UserFullSerializer(BaseUserSerializer):
@@ -83,6 +85,7 @@ class UserFullSerializer(BaseUserSerializer):
 
     class Meta(BaseUserSerializer.Meta):
         fields = BaseUserSerializer.Meta.fields + [
+            'is_pro',
             'highlights_count',
             'is_public_profile',
             'cover_photo',

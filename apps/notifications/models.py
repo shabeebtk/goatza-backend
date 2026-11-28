@@ -25,6 +25,13 @@ class Notification(BaseUUIDModel):
         # The evening before. Written by send_trial_reminders, never by
         # a request.
         TRIAL_REMINDER = "trial_reminder", "Trial Reminder"
+        # A club published a trial that fits this player: the instant alert
+        # (Pro, person.instant_trial_alerts). Written by the
+        # recruitments.match_trial_alerts task, with the club as actor_org.
+        TRIAL_MATCH = "trial_match", "Trial Match"
+        # PLATFORM notification, like moderation_warning: the evening summary
+        # of the day's matching trials. Written by send_trial_digests.
+        TRIAL_DIGEST = "trial_digest", "Trial Digest"
         MESSAGE = "message", "Message"
         CAREER_VERIFICATION_REQUEST = "career_verification_request", "Career Verification Request"
         CAREER_VERIFIED = "career_verified", "Career Verified"
@@ -65,6 +72,11 @@ class Notification(BaseUUIDModel):
         # each person holding enquiries.manage, with the org as actor_org.
         # Copy comes from `data` alone (enquiry_copy).
         ENQUIRY_RECEIVED = "enquiry_received", "Enquiry Received"
+        # A follow-up reminder a member set on an enquiry is due (Pro,
+        # org.enquiry_tools). To that PERSON (or every enquiries.manage holder
+        # when they can no longer handle enquiries), actor_org = the org.
+        # Copy comes from `data` alone (enquiry_follow_up_copy).
+        ENQUIRY_FOLLOW_UP = "enquiry_follow_up", "Enquiry Follow-up"
         # future:
         # TRIAL = "trial"
         

@@ -136,6 +136,20 @@ def build_notification_url(notification) -> str:
             if application_id else fallback
         )
 
+    if ntype == Notification.Type.TRIAL_MATCH:
+        # The posting, where they can apply: the same page a status change
+        # opens for a person.
+        recruitment_id = notification.recruitment_id or data.get("recruitment_id", "")
+        return f"{base}/recruitments/{recruitment_id}" if recruitment_id else fallback
+
+    if ntype == Notification.Type.TRIAL_DIGEST:
+        # One trial: that trial. Several: the player's matched list, which is
+        # where the rest of them are.
+        recruitment_ids = data.get("recruitment_ids") or []
+        if int(data.get("count") or 0) <= 1 and recruitment_ids:
+            return f"{base}/recruitments/{recruitment_ids[0]}"
+        return f"{base}/recruitments/recommended"
+
     if ntype == Notification.Type.RECRUITMENT_ANNOUNCEMENT:
         # The posting, not an announcement route: announcements render on the
         # recruitment page, and a player tapping "the venue has moved" wants
@@ -252,8 +266,14 @@ def build_notification_url(notification) -> str:
     # ── ENQUIRIES ─────────────────────────────────────────────────
     # To a PERSON who handles the org's enquiries: the enquiry itself, in the
     # admin space of the org in `data`.
-    if ntype == Notification.Type.ENQUIRY_RECEIVED:
-        organization_id = (data.get("organization") or {}).get("id", "")
+    if ntype in (
+        Notification.Type.ENQUIRY_RECEIVED,
+        Notification.Type.ENQUIRY_FOLLOW_UP,
+    ):
+        organization_id = (
+            (data.get("organization") or {}).get("id", "")
+            or str(notification.actor_org_id or "")
+        )
         enquiry_id = data.get("enquiry_id", "")
         if not (organization_id and enquiry_id):
             return fallback
