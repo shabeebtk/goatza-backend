@@ -29,6 +29,8 @@ from django.db.models.functions import TruncMinute
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
 from apps.moderation.models import Block
 from apps.organization.permissions import OrgPermission, require_org_permission
 from apps.recruitments.models import (
@@ -368,6 +370,15 @@ class AnnouncementService:
             raise ValidationError(
                 f"Cannot message more than {MAX_BULK_MESSAGE} applicants at "
                 f"once."
+            )
+
+        # Only the MANY is a plan feature (org.bulk_messages): one applicant at
+        # a time is always allowed, and an announcement is never gated at all,
+        # because it carries where and when the trial is.
+        if len(set(application_ids)) > 1:
+            entitlements.require(
+                entitlements.account_for_org(actor.organization),
+                FeatureKey.ORG_BULK_MESSAGES,
             )
 
         AnnouncementService._check_daily_limit(recruitment)

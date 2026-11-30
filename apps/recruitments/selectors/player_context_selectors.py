@@ -11,7 +11,9 @@ Python comparisons into a few hundred round trips.
 
 from dataclasses import dataclass
 
+from apps.accounts.models import User
 from apps.sports.models import UserSport, UserSportPosition
+from apps.connections.models import Follow
 from apps.connections.services.follow_services import FollowService
 from apps.feed.services.explore_services import ExploreService
 
@@ -162,3 +164,80 @@ class PlayerContextSelector:
             longitude=longitude,
             followed_org_ids=followed_org_ids,
         )
+
+    @staticmethod
+    def build_many(user_ids):
+        """
+        ``{user_id: PlayerContext}`` for many PERSONS at once, each equal to
+        what ``resolve`` builds for that user acting as themselves. FOUR
+        QUERIES whatever the count: the users with their profiles, their
+        UserSport rows, their UserSportPosition rows, and the orgs they
+        follow. ``resolve`` per player would be four queries EACH, which is
+        what trial matching (thousands of players for one trial) cannot pay.
+
+        The SAME RULES as ``resolve``, restated over many rows, and a test
+        holds the two equal: the location is the profile's lat/lng and only
+        when both are set (``ExploreService.resolve_location`` for a person);
+        follows are org follows by the user; no profile → no birth year, no
+        gender, no location. A user id that does not exist is left out.
+        """
+        ids = list(user_ids)
+        if not ids:
+            return {}
+
+        users = list(
+            User.objects
+            .filter(id__in=ids)
+            .select_related("profile")
+            .only(
+                "id",
+                "profile__birthdate",
+                "profile__gender",
+                "profile__latitude",
+                "profile__longitude",
+            )
+        )
+        found = [user.id for user in users]
+
+        sports = {}
+        primary = {}
+        for user_id, sport_id, is_primary in UserSport.objects.filter(
+            user_id__in=found
+        ).values_list("user_id", "sport_id", "is_primary"):
+            sports.setdefault(user_id, set()).add(sport_id)
+            if is_primary:
+                primary[user_id] = sport_id
+
+        positions = {}
+        for user_id, position_id in UserSportPosition.objects.filter(
+            user_id__in=found
+        ).values_list("user_id", "position_id"):
+            positions.setdefault(user_id, set()).add(position_id)
+
+        follows = {}
+        for user_id, org_id in Follow.objects.filter(
+            follower_user_id__in=found, following_org__isnull=False
+        ).values_list("follower_user_id", "following_org_id"):
+            follows.setdefault(user_id, set()).add(org_id)
+
+        contexts = {}
+        for user in users:
+            profile = getattr(user, "profile", None)
+            birthdate = getattr(profile, "birthdate", None)
+            latitude = getattr(profile, "latitude", None)
+            longitude = getattr(profile, "longitude", None)
+            if latitude is None or longitude is None:
+                latitude = longitude = None
+
+            contexts[user.id] = PlayerContext(
+                user_id=user.id,
+                primary_sport_id=primary.get(user.id),
+                sport_ids=frozenset(sports.get(user.id, ())),
+                position_ids=frozenset(positions.get(user.id, ())),
+                birth_year=birthdate.year if birthdate else None,
+                gender=getattr(profile, "gender", "") or "",
+                latitude=latitude,
+                longitude=longitude,
+                followed_org_ids=frozenset(follows.get(user.id, ())),
+            )
+        return contexts

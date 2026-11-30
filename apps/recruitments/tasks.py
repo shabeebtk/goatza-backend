@@ -6,10 +6,11 @@ THIN, per CLAUDE.md ("Background jobs"): a task loads what it needs by id and
 calls an existing service or command, so the same code runs from a view, a
 management command or a worker.
 
-BEAT DRIVES BOTH OF THESE (CELERY_BEAT_SCHEDULE in core/settings.py):
+BEAT DRIVES THESE THREE (CELERY_BEAT_SCHEDULE in core/settings.py):
 
     recruitments.dispatch_announcements   every 5 minutes
     recruitments.send_trial_reminders     hourly, at minute 0 IST
+    recruitments.send_trial_digests       daily, 18:30 IST
 
 They used to be Render Cron lines running the commands directly. THE COMMANDS
 REMAIN, unchanged and still the way to run either job by hand — with
@@ -180,3 +181,44 @@ def notify_recruitment_removed(recruitment_id):
         f"in_play={len(applications)} | notified={notified} | "
         f"emails_queued={emailed} | blocked={skipped} | failures={failed}"
     )
+
+
+@shared_task(name="recruitments.match_trial_alerts", acks_late=True)
+def match_trial_alerts(recruitment_id):
+    """
+    Match a just-published trial to the players it suits and deliver: an
+    instant push for players with person.instant_trial_alerts (under the
+    daily cap), a pending digest row for everyone else
+    (services/trial_alert_service.py).
+
+    Enqueued on commit by RecruitmentService when a public or
+    followers-only trial is published for the FIRST time. Takes the id as a
+    string; a trial deleted before the worker got here is logged and left.
+
+    SAFE TO REDELIVER (``acks_late=True``): TrialAlert is unique per
+    (player, trial) and inserted with ``ignore_conflicts``, so a second run
+    inserts nothing; each push is sent only by the run whose conditional
+    UPDATE moved its row pending → sent; and the notification carries a
+    dedup key besides. A redelivery after a crash sends exactly the pushes
+    the first run had not claimed yet.
+    """
+    from apps.recruitments.services.trial_alert_service import (
+        TrialAlertService,
+    )
+
+    TrialAlertService.match_and_alert(recruitment_id)
+
+
+@shared_task(name="recruitments.send_trial_digests", acks_late=True)
+def send_trial_digests():
+    """
+    The evening digest: one notification per player summarising the day's
+    matching trials, then delete alert rows older than 60 days. Beat runs it
+    daily at TRIAL_DIGEST_HOUR:MINUTE IST; ``manage.py send_trial_digests``
+    is the same job by hand.
+
+    SAFE TO RUN TWICE: rows are claimed pending → sent by a conditional
+    UPDATE before the digest is written, and a player whose digest for today
+    already exists is left for tomorrow, so a redelivery sends nothing new.
+    """
+    call_command("send_trial_digests")

@@ -14,6 +14,7 @@ from rest_framework.exceptions import (
     ValidationError,
 )
 
+from apps.billing.errors import PlanError, plan_error_response
 from core.views.base_views import BaseAPIView
 from apps.cv.serializers.cv_serializers import (
     CVSettingsSerializer,
@@ -40,7 +41,7 @@ def _service_error(tag, exc):
             message=flat["message"],
             status_code=400,
             error=flat["message"],
-            data={"errors": flat["errors"]},
+            data={"code": "invalid", "errors": flat["errors"]},
         )
 
     message = str(exc.detail)
@@ -113,6 +114,11 @@ class CVSettingsAPIView(BaseAPIView):
                 message="CV settings updated",
                 data=CVSettingsSerializer(settings).data,
             )
+
+        # A design other than classic, or the mark off, without
+        # person.cv_designs. ABOVE the broad except, or it would be a 500.
+        except PlanError as e:
+            return plan_error_response(e)
 
         except (ValidationError, PermissionDenied, NotFound) as e:
             return _service_error(TAG, e)

@@ -25,9 +25,24 @@ WHAT HAPPENS TO A USER'S DATA — the three buckets, and why each is what it is:
   their reactions, notifications they received AND notifications they triggered,
   FCM device tokens, their cached OTP, their place on an org's page as a
   featured player (orgpages.FeaturedPlayer), the enquiries they sent to org
-  pages while signed in (enquiries.Enquiry). None of these mean anything once the
-  person is gone, and a follow edge pointing at a tombstone would keep inflating
-  somebody else's follower count.
+  pages while signed in (enquiries.Enquiry), the plan grants and feature
+  overrides staff gave them (billing.PlanGrant, billing.FeatureOverride), the
+  profile views of their profile and the ones they made as themselves, and
+  their private-browsing switch (profileviews.ProfileView,
+  profileviews.ProfileViewSettings), and the trials matched to them plus their
+  trial-alert settings (recruitments.TrialAlert,
+  recruitments.TrialAlertSettings), and scouting both ways: their own
+  watchlists and entries as a coach or scout, and every entry in anyone's
+  list where they are the player (scouting.Watchlist,
+  scouting.WatchlistEntry), and their credits: every lot, the whole ledger
+  and the monthly-credits clock (credits.CreditLot, credits.CreditTransaction,
+  credits.CreditGrantState) — credits have no cash value and are lost with
+  the account; the pack purchases stay, beside the billing Payments, as the
+  money's record; and their boosts (boosts.Boost): the ones they paid for,
+  and every boost of their profile or their posts. None of
+  these mean anything once the person is gone, and a follow edge pointing at a
+  tombstone would keep inflating somebody else's follower count. A view they
+  made acting for an organization stays: that view is the club's.
 
   SOFT DELETE — their posts and comments, through the same ``is_deleted`` flag
   the app's own delete buttons use. Hard-deleting a comment would cascade to its
@@ -44,6 +59,15 @@ WHAT HAPPENS TO A USER'S DATA — the three buckets, and why each is what it is:
   DETACH — app install rows (``pwa.AppInstall``). The device's install still
   counts, but it stops naming who used it. SET_NULL would do that on a hard
   delete; this purge keeps the User row, so it clears the link itself.
+
+  BILLING, BEFORE THE TRANSACTION — every subscription their money is behind
+  is stopped (``billing.services.account_closure``): their own cancelled now,
+  a club's they paid for at period end. ``confirm_account_deletion`` already
+  queued the same work; this is the safety net for a task that never ran. It
+  makes HTTP calls to the payment provider, so it runs before each account's
+  purge transaction and never inside it, and a failure is logged and never
+  stops the purge. The Subscription and Payment rows themselves are KEPT:
+  they are the money's record.
 
 The User row itself is ANONYMIZED rather than deleted. Deleting it would cascade
 through every FK above and take the "keep" bucket with it.
@@ -64,14 +88,21 @@ from django.db.models.functions import Greatest
 from django.utils import timezone
 
 from apps.accounts.models import User, UserProfile
+from apps.billing.models import FeatureOverride, PlanGrant
+from apps.billing.services.account_closure import end_billing_for_deleted_user
+from apps.boosts.models import Boost
 from apps.connections.models import Follow
+from apps.credits.models import CreditGrantState, CreditLot, CreditTransaction
 from apps.enquiries.models import Enquiry
 from apps.notifications.models import Notification, UserFCMToken
 from apps.organization.models import OrganizationProfile
 from apps.orgpages.models import FeaturedPlayer
 from apps.orgpages.services.public_cache import bust_public_page
 from apps.posts.models import Comment, Like, Post, SavedPost
+from apps.profileviews.models import ProfileView, ProfileViewSettings
 from apps.pwa.models import AppInstall
+from apps.recruitments.models import TrialAlert, TrialAlertSettings
+from apps.scouting.models import Watchlist, WatchlistEntry
 from apps.usernames.services.username_service import UsernameService
 from utils.cache import cache_delete
 from utils.cache_keys import CacheKeys
@@ -166,6 +197,9 @@ class Command(BaseCommand):
                 purged += 1
                 continue
 
+            # Outside the purge's transaction, on purpose: see _end_billing.
+            self._end_billing(user)
+
             try:
                 counts = self._purge(user)
             except Exception as e:
@@ -192,7 +226,16 @@ class Command(BaseCommand):
                 f"comments_soft={counts['comments']} "
                 f"app_installs={counts['app_installs']} "
                 f"featured={counts['featured']} "
-                f"enquiries={counts['enquiries']}"
+                f"enquiries={counts['enquiries']} "
+                f"profile_views={counts['profile_views']} "
+                f"profile_view_settings={counts['profile_view_settings']} "
+                f"trial_alerts={counts['trial_alerts']} "
+                f"trial_alert_settings={counts['trial_alert_settings']} "
+                f"watchlists={counts['watchlists']} "
+                f"watchlist_entries={counts['watchlist_entries']} "
+                f"credit_lots={counts['credit_lots']} "
+                f"credit_transactions={counts['credit_transactions']} "
+                f"boosts={counts['boosts']}"
             )
             self.stdout.write(f"  purged {user.id}")
 
@@ -204,6 +247,26 @@ class Command(BaseCommand):
             self.style.SUCCESS(summary) if not failed
             else self.style.WARNING(summary)
         )
+
+    # ------------------------------------------------------------------ #
+    # BILLING (before the transaction)
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _end_billing(user):
+        """
+        Stop anything this account still pays for, BEFORE its purge
+        transaction and never inside it: it calls the payment provider over
+        HTTP, and a slow provider must not hold the purge's locks. Idempotent
+        (the deletion request already queued it), never raises, and a failure
+        here never stops the purge: the account's data still goes tonight.
+        """
+        try:
+            end_billing_for_deleted_user(user.id)
+        except Exception as e:
+            logger.error(
+                f"[PURGE] billing step failed user={user.id} "
+                f"| {type(e).__name__}: {e}"
+            )
 
     # ------------------------------------------------------------------ #
     # ONE ACCOUNT
@@ -259,6 +322,66 @@ class Command(BaseCommand):
         # their child's name and age. The org loses the lead along with the
         # person, which is what deleting an account means.
         counts["enquiries"] = Enquiry.objects.filter(submitted_by=user).delete()[0]
+
+        # A plan or an exception staff gave this person, and why. Deleting them
+        # also takes the Pro badge off the row (billing's signals).
+        counts["plan_grants"] = (
+            PlanGrant.objects.filter(user=user).delete()[0]
+            + FeatureOverride.objects.filter(user=user).delete()[0]
+        )
+
+        # Who viewed their profile, and the profiles they viewed as
+        # themselves. A view they made acting for an organization stays: it
+        # is shown as the club, never as them.
+        counts["profile_views"] = (
+            ProfileView.objects.filter(profile=user).delete()[0]
+            + ProfileView.objects.filter(
+                viewer_user=user, viewer_org__isnull=True
+            ).delete()[0]
+        )
+        counts["profile_view_settings"] = (
+            ProfileViewSettings.objects.filter(user=user).delete()[0]
+        )
+
+        # The trials matched to them and their alert switch and radius. The
+        # row is anonymized, not deleted, so nothing would cascade them.
+        counts["trial_alerts"] = TrialAlert.objects.filter(user=user).delete()[0]
+        counts["trial_alert_settings"] = (
+            TrialAlertSettings.objects.filter(user=user).delete()[0]
+        )
+
+        # Scouting, both halves. Their own watchlists and everything on them
+        # (as a coach or scout), and every entry in anyone's list where THEY
+        # are the player: a scout's note about a deleted person goes with the
+        # person. Read-time hiding already covered the days before tonight.
+        # Entries are counted first: deleting a list cascades its entries.
+        counts["watchlist_entries"] = (
+            WatchlistEntry.objects.filter(owner=user).delete()[0]
+            + WatchlistEntry.objects.filter(player=user).delete()[0]
+        )
+        counts["watchlists"] = Watchlist.objects.filter(owner=user).delete()[0]
+
+        # Their boosts: the ones they paid for, and every boost of their
+        # profile or their posts (an organization's boost of its own post is
+        # not theirs and stays). FIRST: a boost points at the ledger row that
+        # paid for it (PROTECT), and the ledger goes next. Nothing is refunded:
+        # there is no account left to refund to.
+        counts["boosts"] = Boost.objects.filter(
+            Q(user=user) | Q(profile_user=user) | Q(post__author_user=user)
+        ).delete()[1].get("boosts.Boost", 0)
+
+        # Their credits: every lot, the whole ledger (the one way ledger rows
+        # ever leave, purge_account) and the monthly-credits clock. Credits
+        # have no cash value and go with the account. Their pack purchases
+        # stay, like the billing Payments beside them: the money's record.
+        # The grant state first: it points at a lot.
+        counts["credit_grant_states"] = (
+            CreditGrantState.objects.filter(user=user).delete()[0]
+        )
+        counts["credit_transactions"] = (
+            CreditTransaction.objects.purge_account(user_id=user.id)[0]
+        )
+        counts["credit_lots"] = CreditLot.objects.filter(user=user).delete()[0]
 
         # OTPs live in the cache, not in a table (utils.otp_validation), so
         # "delete the OTP rows" is deleting these keys — before the email is

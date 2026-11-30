@@ -17,6 +17,54 @@ Redis is optional in development. Without it the cache degrades to a no-op,
 background jobs run inline in the request, and realtime chat is the one thing
 that genuinely needs it.
 
+## Environment
+
+Most variables are described where they are read, in `core/settings.py`. The
+payment ones are listed here because getting them wrong takes money without
+giving a plan.
+
+### Payments (Razorpay)
+
+All optional. Without the Razorpay keys the app boots normally and checkout
+answers 503 `payments_unavailable`. Set them on the web service AND the worker,
+and never log them. "Payments" in `CLAUDE.md` has the full picture.
+
+| Var | Default | What |
+|---|---|---|
+| `RAZORPAY_ACCOUNT` | `primary` | The label of the Razorpay account NEW subscriptions use. Existing ones stay on the account they were made on. |
+| `RAZORPAY_KEY_ID` | — | The `primary` account's key id (public: it goes to the browser). |
+| `RAZORPAY_KEY_SECRET` | — | The `primary` account's API secret. |
+| `RAZORPAY_WEBHOOK_SECRET` | — | The `primary` account's webhook signing secret. |
+| `RAZORPAY_<LABEL>_KEY_ID`, `_KEY_SECRET`, `_WEBHOOK_SECRET` | — | The same three for any other account label, e.g. `RAZORPAY_COMPANY_KEY_ID` for label `company`. An account counts as set up only when all three are set. |
+| `BILLING_SELLER_NAME` | `Goatza` | Who receipts and payment emails say was paid. |
+| `BILLING_SUPPORT_EMAIL` | `shabeebtk768@gmail.com` | Support address on receipts and payment emails. |
+| `BILLING_SUPPORT_PHONE` | `+91 88489 67775` | Support phone on receipts and payment emails. |
+| `BILLING_RECEIPT_PREFIX` | `GZ` | Receipt numbers read `GZ-2026-000001`. |
+
+**Webhook, one per account:** in Razorpay (Settings → Webhooks, in test mode
+and again in live mode) add `https://<api host>/billing/webhooks/razorpay/<label>`
+(`…/razorpay/primary` today) with that account's webhook secret, and the
+`subscription.*` events plus `payment.failed`. A label without all three keys
+answers 404.
+
+**Moving new subscriptions to a second Razorpay account:** set its three
+`RAZORPAY_<LABEL>_*` keys, set up its webhook, then set
+`RAZORPAY_ACCOUNT=<label>`. Keep the old account's keys until its last
+subscription has ended: those keep renewing there.
+
+### Profile views
+
+| Var | Default | What |
+|---|---|---|
+| `PROFILE_VIEWS_RETENTION_DAYS` | `90` | How many days a profile view is kept before the nightly purge (`profileviews.purge_old_views`, 04:15 IST) deletes it. The longest window anyone can read is 90 days, so a longer value only keeps rows nobody is shown. |
+
+**Jobs** (beat on the worker; the same as Render Cron commands where there is
+no worker): `python manage.py reconcile_subscriptions` every 30 minutes,
+`send_renewal_reminders` daily 10:05 IST, `purge_provider_events` daily
+04:00 IST.
+
+Receipts are receipts, not tax invoices: the seller is not GST-registered.
+
 ## Deployment
 
 Two Render services on this repo, plus Postgres and Redis.

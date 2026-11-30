@@ -63,6 +63,15 @@ class Organization(BaseUUIDModel):
     # because every org read path now filters on it.
     is_suspended = models.BooleanField(default=False, db_index=True)
 
+    # The Pro badge — see the same field on accounts.User. Written ONLY by
+    # billing.services.badge_service; nothing is ever gated, ranked or listed
+    # by it.
+    is_pro = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Denormalized by apps.billing; never edit by hand.",
+    )
+
     # THE ORG'S CALENDAR, and the seed for every recruitment it posts.
     #
     # An IANA name ("Asia/Kolkata", "Europe/London"), never an offset: an

@@ -1,6 +1,11 @@
-"""Throttle for the public enquiry form."""
+"""Throttles for the public enquiry form and the inbox download."""
 
 from rest_framework.throttling import AnonRateThrottle
+
+from apps.messaging.throttles import ActorScopedThrottle
+from apps.organization.models import OrganizationMember
+from apps.organization.permissions import OrgPermission, has_org_permission
+from utils.validations import is_valid_uuid
 
 
 class EnquirySubmitThrottle(AnonRateThrottle):
@@ -31,3 +36,31 @@ class EnquirySubmitThrottle(AnonRateThrottle):
             "scope": self.scope,
             "ident": self.get_ident(request),
         }
+
+
+class EnquiryExportThrottle(ActorScopedThrottle):
+    """
+    20/day on ``GET /enquiries/export``, per ORGANIZATION (``enquiry_export``).
+
+    Every file carries families' names and phone numbers, so the allowance is
+    the org's, not each member's: a club can't take 20 a day per handler.
+    Only members holding ``enquiries.manage`` draw from the org's bucket — the
+    rule ``org_invites`` and ``squad_invites`` use. A request is counted
+    before the actor header is verified, so an outsider naming the org, or a
+    member without the permission, gets a bucket of their own instead of
+    spending the club's.
+    """
+
+    scope = "enquiry_export"
+
+    def org_ident(self, user, org_id):
+        member = (
+            OrganizationMember.objects
+            .filter(organization_id=org_id, user=user)
+            .first()
+            if is_valid_uuid(org_id)
+            else None
+        )
+        if has_org_permission(member, OrgPermission.ENQUIRIES_MANAGE):
+            return f"org:{org_id}"
+        return super().org_ident(user, org_id)

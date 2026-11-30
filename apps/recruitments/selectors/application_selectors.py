@@ -311,6 +311,9 @@ class ApplicationSelector:
         Returns (page_queryset, total_count, no_birth_year_count). The
         filtering is ``filtered_applications``; this only counts, orders and
         slices, so the list and the export can never filter differently.
+
+        Pro changes nothing here, neither the order nor the payload: no plan,
+        no is_pro and no first_viewed_at is read by this list (Plans rule 6).
         """
         queryset, no_birth_year_count = (
             ApplicationSelector.filtered_applications(recruitment, **filters)

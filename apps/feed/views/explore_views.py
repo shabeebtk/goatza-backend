@@ -18,6 +18,9 @@ from apps.feed.pagination import FeedCursorPagination
 from apps.feed.serializers.explore_serializers import (
     ExploreUserSerializer, ExploreOrgSerializer,
 )
+from apps.boosts.selectors.delivery import (
+    SURFACE_EXPLORE_ORGS, SURFACE_EXPLORE_PLAYERS, promoted_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +124,32 @@ def parse_explore_filters(request, *, allow_position):
     return filters, None
 
 
+# The Promoted slots on Explore (apps/boosts): at most this many, on the FIRST
+# page only, and only with no search text and no filter. A request with an
+# explicit rail ``mode`` gets none: that is the Explore page's rails, which
+# draw no promoted cards, and a serve they never show would still spend the
+# viewer's daily caps. ``types`` is not a filter here (it is which list this
+# is: clubs, academies): it only limits which pages may be promoted.
+EXPLORE_PROMOTED_LIMIT = 2
+
+
+def explore_promoted(actor, request, surface, results, *, narrowed=False, org_types=None):
+    """Promoted items for an Explore listing's first, unfiltered page."""
+    if request.query_params.get("cursor") or request.query_params.get("mode") or narrowed:
+        return []
+    return promoted_for(
+        actor, surface, limit=EXPLORE_PROMOTED_LIMIT,
+        exclude_ids=[row.id for row in results],
+        org_types=org_types,
+    )
+
+
+def has_explore_filter(filters):
+    """The search / sport / position / location filters (ExploreService's
+    own reading of "a filter is set")."""
+    return ExploreService._has_any_filter(filters)
+
+
 class ExplorePlayersAPIView(BaseAPIView):
     """
     GET /feed/explore/players
@@ -169,6 +198,10 @@ class ExplorePlayersAPIView(BaseAPIView):
                     "next_cursor": result["next_cursor"],
                     "mode": result["mode"],
                     "results": serializer.data,
+                    "promoted": explore_promoted(
+                        actor, request, SURFACE_EXPLORE_PLAYERS,
+                        result["results"], narrowed=has_explore_filter(filters),
+                    ),
                 },
             )
 
@@ -256,6 +289,10 @@ class ExploreOrganizationsAPIView(BaseAPIView):
                     "next_cursor": result["next_cursor"],
                     "mode": result["mode"],
                     "results": serializer.data,
+                    "promoted": explore_promoted(
+                        actor, request, SURFACE_EXPLORE_ORGS, result["results"],
+                        narrowed=has_explore_filter(filters), org_types=types,
+                    ),
                 },
             )
 

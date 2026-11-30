@@ -5,6 +5,7 @@ from apps.recruitments.views.recruitment_views import (
     DiscoverRecruitmentsAPIView, RecruitmentDeleteCheckAPIView,
     DeleteRecruitmentAPIView
 )
+from apps.recruitments.views.trial_alert_views import TrialAlertSettingsAPIView
 from apps.recruitments.views.save_views import (
     ToggleSaveRecruitmentAPIView, SavedRecruitmentsListAPIView
 )
@@ -27,6 +28,7 @@ from apps.recruitments.views.application_views import (
     MessageApplicantsAPIView,
     TrialPassAPIView,
     TrialFeedbackAPIView,
+    ApplicationInsightsAPIView,
 )
 
 # base endpoint - "/recruitments"
@@ -62,4 +64,8 @@ urlpatterns = [
     path('applications/<uuid:application_id>/fee', ApplicationFeeAPIView.as_view()),
     path('applications/<uuid:application_id>/pass', TrialPassAPIView.as_view()),
     path('applications/<uuid:application_id>/feedback', TrialFeedbackAPIView.as_view()),
+    # The applicant's own insights (Pro: person.application_insights).
+    path('applications/<uuid:application_id>/insights', ApplicationInsightsAPIView.as_view()),
+    # Trial alerts: the player's switch, radius and delivery.
+    path('alerts/settings', TrialAlertSettingsAPIView.as_view()),
 ]

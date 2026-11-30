@@ -2,6 +2,7 @@ import logging
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from core.views.base_views import BaseAPIView
+from apps.billing.errors import PlanError, plan_error_response
 from apps.recruitments.models import Recruitment
 from apps.recruitments.serializers.recruitment_serializers import (
     RecruitmentCreateSerializer, RecruitmentUpdateSerializer,
@@ -20,8 +21,9 @@ from apps.recruitments.serializers.recruitment_list_serializers import (
     RecruitmentViewerDetailSerializer, RecruitmentDiscoverItemSerializer
 )
 from apps.recruitments.services.discover_service import (
-    RecruitmentDiscoverService, SECTION_ORDER
+    RecruitmentDiscoverService, SECTION_ORDER, SECTION_RECOMMENDED
 )
+from apps.boosts.selectors.delivery import SURFACE_DISCOVER, promoted_for
 from apps.recruitments.selectors.player_context_selectors import (
     PlayerContextSelector
 )
@@ -76,6 +78,10 @@ class CreateRecruitmentAPIView(BaseAPIView):
                 error=flat["message"],
                 data={"errors": flat["errors"]}
             )
+
+        except PlanError as e:
+            logger.info(f"{TAG} | Plan limit | {e.message}")
+            return plan_error_response(e)
 
         except Exception as e:
             logger.error(
@@ -179,6 +185,10 @@ class UpdateRecruitmentAPIView(BaseAPIView):
                 data={"errors": flat["errors"]}
             )
 
+        except PlanError as e:
+            logger.info(f"{TAG} | Plan limit | {e.message}")
+            return plan_error_response(e)
+
         except Exception as e:
             logger.error(
                 f"{TAG} | Error | {str(e)}"
@@ -269,6 +279,10 @@ class ChangeRecruitmentStatusAPIView(BaseAPIView):
                 error=flat["message"],
                 data={"errors": flat["errors"]}
             )
+
+        except PlanError as e:
+            logger.info(f"{TAG} | Plan limit | {e.message}")
+            return plan_error_response(e)
 
         except Exception as e:
             logger.error(
@@ -620,7 +634,26 @@ class DiscoverRecruitmentsAPIView(BaseAPIView):
     per actor for 10 minutes. Never errors on a thin profile: an org actor or a
     player with no sports gets the same shape with ``is_personalized: false``,
     and the client shows the profile-completion prompt instead of an error.
+
+    "promoted": up to PROMOTED_LIMIT boosted trials (apps/boosts), for player
+    actors only, chosen AFTER the cached sections are read and never cached
+    with them (the caps count each serve), and never one of Recommended's
+    first PROMOTED_SKIP_TOP.
     """
+
+    PROMOTED_LIMIT = 2
+    PROMOTED_SKIP_TOP = 3
+
+    def _with_promoted(self, data, actor, context):
+        promoted = []
+        if actor is not None and actor.is_user and actor.user.role == "player":
+            top = data.get(SECTION_RECOMMENDED, [])[:self.PROMOTED_SKIP_TOP]
+            promoted = promoted_for(
+                actor, SURFACE_DISCOVER, limit=self.PROMOTED_LIMIT,
+                exclude_ids=[item["id"] for item in top], context=context,
+            )
+        # A copy: the cached sections stay exactly as they were stored.
+        return {**data, "promoted": promoted}
 
     def get(self, request):
 
@@ -649,7 +682,9 @@ class DiscoverRecruitmentsAPIView(BaseAPIView):
                 # bookmarks do not. Re-read just those, one query.
                 RecruitmentDiscoverService.refresh_saved_state(cached, actor)
                 logger.info(f"{TAG} | Cache hit")
-                return response_data(success=True, data=cached)
+                return response_data(
+                    success=True, data=self._with_promoted(cached, actor, context)
+                )
 
             payload = RecruitmentDiscoverService.discover(
                 actor=actor,
@@ -686,7 +721,9 @@ class DiscoverRecruitmentsAPIView(BaseAPIView):
                 )
             )
 
-            return response_data(success=True, data=data)
+            return response_data(
+                success=True, data=self._with_promoted(data, actor, context)
+            )
 
         except Exception as e:
 

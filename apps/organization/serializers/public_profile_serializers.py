@@ -58,6 +58,8 @@ class PublicOrganizationProfileSerializer(serializers.Serializer):
     name = serializers.CharField()
     type = serializers.CharField()
     is_verified = serializers.BooleanField()
+    # The Pro badge (apps.billing).
+    is_pro = serializers.BooleanField()
     created_at = serializers.DateTimeField()
 
     logo = serializers.SerializerMethodField()
@@ -127,6 +129,7 @@ PUBLIC_ORG_PROFILE_KEYS = {
     "name",
     "type",
     "is_verified",
+    "is_pro",
     "created_at",
     "logo",
     "cover_image",

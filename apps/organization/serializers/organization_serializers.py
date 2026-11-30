@@ -113,6 +113,8 @@ class OrganizationMiniSerializer(serializers.ModelSerializer):
             "logo",
             "headline",
             "is_verified",
+            # The Pro badge: a column on the row already loaded (apps.billing).
+            "is_pro",
         )
 
     def get_logo(self, obj):
@@ -260,6 +262,7 @@ class OrganizationFullSerializer(MyMembershipSerializer, serializers.ModelSerial
             "username",
             "type",
             "is_verified",
+            "is_pro",
 
             # The org's calendar. The settings screen renders the picker from
             # it and the recruitment wizard pre-fills a new posting with it —

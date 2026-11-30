@@ -26,6 +26,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
+from apps.billing.errors import PlanError
 from apps.highlights.services.highlight_services import HighlightService
 from apps.media.constants import (
     ACTOR_NO_LONGER_VALID,
@@ -123,9 +124,10 @@ class PublicationService:
         One that loses the lock walks away; if it held the last missing job,
         the sweeper settles the publication within two minutes.
 
-        The create runs in a savepoint, so a refusal (the rail filled to 10
+        The create runs in a savepoint, so a refusal (the rail filled up
         meanwhile, a deleted sport) or a bug rolls back only the post and
-        still records the failure on this row.
+        still records the failure on this row. A plan that says no more clips
+        is a refusal like any other: the row fails with the plan's sentence.
         """
         with transaction.atomic():
             row = (
@@ -170,7 +172,7 @@ class PublicationService:
                     except _StillPending:
                         return None
                     except (PostCreateError, ValidationError,
-                            PermissionDenied, NotFound) as exc:
+                            PermissionDenied, NotFound, PlanError) as exc:
                         PublicationService._set_failed(
                             row, PUBLISH_REJECTED,
                             PublicationService._rejection_message(exc),

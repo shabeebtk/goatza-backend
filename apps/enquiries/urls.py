@@ -3,6 +3,7 @@ from django.urls import path
 from apps.enquiries.views.enquiry_views import (
     EnquiryAlertsAPIView,
     EnquiryDetailAPIView,
+    EnquiryExportAPIView,
     EnquiryInboxAPIView,
     EnquirySubmitAPIView,
     EnquiryUnreadCountAPIView,
@@ -19,6 +20,10 @@ urlpatterns = [
     # The org's inbox (X-Actor: organization, enquiries.manage).
     path('inbox', EnquiryInboxAPIView.as_view(), name='enquiry-inbox'),
     path('inbox/unread-count', EnquiryUnreadCountAPIView.as_view(), name='enquiry-unread-count'),
+
+    # The inbox as an .xlsx (enquiries.manage, then org.enquiry_tools);
+    # 20/day per org.
+    path('export', EnquiryExportAPIView.as_view(), name='enquiry-export'),
 
     # The person's own email switch (X-Actor: user).
     path('alerts', EnquiryAlertsAPIView.as_view(), name='enquiry-alerts'),

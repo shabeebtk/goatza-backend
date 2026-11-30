@@ -3,6 +3,9 @@ from django.db import transaction
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import serializers
 from core.views.base_views import BaseAPIView
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
+from apps.billing.errors import PlanError, plan_error_response
 from apps.organization.models import Organization, OrganizationLocation
 from apps.organization.services.organization_location_service import resolve_place
 from apps.organization.services.organization_member_service import OrganizationMemberService
@@ -58,6 +61,17 @@ class OrganizationLocationAPIView(BaseAPIView):
             place, columns = resolve_place(data)
 
             with transaction.atomic():
+                # Adding a branch (never editing one): the org row is the lock,
+                # so two sent together can't both count the last place. The
+                # branch made with the org itself is not checked at all.
+                if not location_id:
+                    Organization.objects.select_for_update(no_key=True).get(id=org.id)
+                    entitlements.check_limit(
+                        entitlements.account_for_org(org),
+                        FeatureKey.ORG_BRANCHES,
+                        OrganizationLocation.objects.filter(organization=org).count(),
+                    )
+
                 # Enforce unique primary location constraint if setting this one to primary
                 if is_primary:
                     OrganizationLocation.objects.filter(organization=org, is_primary=True).update(is_primary=False)
@@ -116,6 +130,8 @@ class OrganizationLocationAPIView(BaseAPIView):
 
         except serializers.ValidationError as e:
             return response_data(success=False, message="Validation failed", data=e.detail, status_code=400)
+        except PlanError as e:
+            return plan_error_response(e)
         except Exception as e:
             logger.exception(f"{TAG} Unexpected error org={org_id}")
             return response_data(success=False, message="Failed to upsert location", error=str(e), status_code=500)

@@ -9,6 +9,10 @@ from shared.models import BaseUUIDModel, Location
 from apps.organization.models import Organization, OrganizationMember
 from apps.accounts.models import User
 from apps.sports.models import Sport, SportPosition
+from apps.recruitments.distances import (
+    DEFAULT_MAX_DISTANCE_KM,
+    TRIAL_ALERT_RADIUS_CHOICES,
+)
 from apps.recruitments.trial_window import is_trial_over
 from utils.timezones import (
     TIMEZONE_MAX_LENGTH,
@@ -952,6 +956,21 @@ class RecruitmentApplication(BaseUUIDModel):
         blank=True
     )
 
+    # "SEEN BY THE CLUB". Stamped once, by
+    # services/application_seen_service.mark_seen, from the org's own paths
+    # only: opening the application, changing its status, marking its fee.
+    # Never by the applicant list, the export, messaging or announcements,
+    # and never cleared. The applicant sees it with application insights
+    # (person.application_insights); nothing ranks, filters or orders by it.
+    first_viewed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text=(
+            "The first time the club opened or acted on this application. "
+            "Never cleared."
+        ),
+    )
+
     # When the evening-before reminder went out for THIS application's trial
     # date. The whole idempotency of ``send_trial_reminders`` is this column:
     # the command runs hourly and re-running it is a no-op because a stamped
@@ -1471,3 +1490,100 @@ class SavedRecruitment(BaseUUIDModel):
                 name="unique_saved_recruitment_org",
             ),
         ]
+
+
+# ---------------------------------------------------------------------
+# TRIAL ALERTS — "a club just posted a trial that fits you"
+# ---------------------------------------------------------------------
+
+class TrialAlertSettings(BaseUUIDModel):
+    """
+    A player's trial-alert switch and radius. NO ROW MEANS THE DEFAULTS:
+    alerts on, within DEFAULT_MAX_DISTANCE_KM. A row is written only when the
+    player changes something (recruitments/alerts/settings).
+    """
+
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name="trial_alert_settings",
+    )
+    enabled = models.BooleanField(default=True)
+    radius_km = models.PositiveSmallIntegerField(
+        default=DEFAULT_MAX_DISTANCE_KM,
+        choices=[(km, f"{km} km") for km in TRIAL_ALERT_RADIUS_CHOICES],
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "recruitment_trial_alert_settings"
+        verbose_name = "trial alert settings"
+        verbose_name_plural = "trial alert settings"
+
+    def __str__(self):
+        state = "on" if self.enabled else "off"
+        return f"Trial alerts {state}, {self.radius_km} km ({self.user_id})"
+
+
+class TrialAlert(BaseUUIDModel):
+    """
+    One trial matched to one player, at most once (the unique pair is what
+    makes a redelivered matching task insert nothing).
+
+    ``channel`` is decided when the row is written: ``instant`` (a push now,
+    for a player with person.instant_trial_alerts under the daily cap) or
+    ``digest`` (the evening summary). ``state`` moves pending → sent by a
+    conditional UPDATE, which is the claim that keeps a push or a digest from
+    going twice, or pending → skipped when the digest finds the row no longer
+    good. Rows older than 60 days are deleted by the digest run.
+    """
+
+    class Channel(models.TextChoices):
+        INSTANT = "instant", "Instant"
+        DIGEST = "digest", "Digest"
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Pending"
+        SENT = "sent", "Sent"
+        SKIPPED = "skipped", "Skipped"
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="trial_alerts",
+    )
+    recruitment = models.ForeignKey(
+        Recruitment,
+        on_delete=models.CASCADE,
+        related_name="trial_alerts",
+    )
+    channel = models.CharField(max_length=10, choices=Channel.choices)
+    state = models.CharField(
+        max_length=10, choices=State.choices, default=State.PENDING
+    )
+    # Why it matched, frozen at match time: {sport, positions [names],
+    # distance_km (int | None), is_remote, age_category (title | None)}.
+    reasons = models.JSONField(default=dict, blank=True)
+    distance_km = models.FloatField(null=True, blank=True)
+    score = models.FloatField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "recruitment_trial_alerts"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "recruitment"],
+                name="trial_alert_once_per_trial",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["state", "channel", "created_at"],
+                name="trial_alert_queue",
+            ),
+            models.Index(fields=["user", "state"], name="trial_alert_user_state"),
+        ]
+
+    def __str__(self):
+        return f"{self.channel} {self.state}: {self.recruitment_id} → {self.user_id}"

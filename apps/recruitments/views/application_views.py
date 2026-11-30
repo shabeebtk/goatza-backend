@@ -5,6 +5,9 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from core.views.base_views import BaseAPIView
 from core.decorators.actor_required import player_required, org_required
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
+from apps.billing.errors import PlanError, plan_error_response
 from apps.recruitments.models import Recruitment, RecruitmentApplication
 from apps.recruitments.selectors.recruitment_selectors import RecruitmentSelector
 from apps.recruitments.selectors.application_selectors import ApplicationSelector
@@ -36,6 +39,11 @@ from apps.recruitments.services.application_export_service import (
     build_applicants_workbook,
 )
 from apps.recruitments.services.application_service import ApplicationService
+from apps.recruitments.services.application_seen_service import mark_seen
+from apps.recruitments.services.application_insights_service import (
+    application_insights,
+    get_own_application,
+)
 from apps.recruitments.services.trial_feedback_service import (
     TrialFeedbackService,
 )
@@ -324,6 +332,13 @@ class ApplicationExportAPIView(BaseAPIView):
                     error=EXPORT_FORBIDDEN_MESSAGE,
                 )
 
+            # AFTER the member's own permission: somebody who may not download
+            # is told that, not offered a plan that wouldn't help them.
+            entitlements.require(
+                entitlements.account_for_org(actor.organization),
+                FeatureKey.ORG_APPLICANT_EXPORT,
+            )
+
             scope = "all" if request.query_params.get("scope") == "all" else "filtered"
             try:
                 start = max(int(request.query_params.get("start", 1)), 1)
@@ -363,6 +378,9 @@ class ApplicationExportAPIView(BaseAPIView):
             response = HttpResponse(content, content_type=XLSX_CONTENT_TYPE)
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
             return response
+
+        except PlanError as e:
+            return plan_error_response(e)
 
         except Exception as e:
             logger.error(f"{TAG} | Error | {str(e)}")
@@ -410,9 +428,17 @@ class MyApplicationsAPIView(BaseAPIView):
                 )
             )
 
+            # ONE entitlement read for the whole page: "seen by the club" is
+            # a Pro insight (person.application_insights).
+            insights = entitlements.is_enabled(
+                entitlements.account_for_user(actor.user),
+                FeatureKey.PERSON_APPLICATION_INSIGHTS,
+            )
+
             serializer = MyApplicationListSerializer(
                 applications,
-                many=True
+                many=True,
+                context={"insights": insights},
             )
 
             logger.info(
@@ -474,6 +500,11 @@ class RecruitmentApplicationDetailAPIView(BaseAPIView):
                 )
 
             serializer = ApplicationDetailSerializer(application)
+            data = serializer.data
+
+            # "Seen by the club": opening the application. The payload is
+            # unchanged; the club never sees this stamp.
+            mark_seen([application.id])
 
             logger.info(
                 f"{TAG} | Success | application_id={application.id}"
@@ -481,7 +512,7 @@ class RecruitmentApplicationDetailAPIView(BaseAPIView):
 
             return response_data(
                 success=True,
-                data=serializer.data
+                data=data
             )
 
         except Exception as e:
@@ -593,6 +624,9 @@ class BulkApplicationStatusAPIView(BaseAPIView):
                 note=serializer.validated_data.get("note", "")
             )
 
+            # "Seen by the club": only the ones that actually changed.
+            mark_seen(result["updated"])
+
             status_counts = ApplicationSelector.status_counts(recruitment)
 
             updated_count = len(result["updated"])
@@ -703,6 +737,9 @@ class ApplicationStatusAPIView(BaseAPIView):
                     data={"errors": {"non_field_errors": message}}
                 )
 
+            # "Seen by the club": the status change went through.
+            mark_seen(result["updated"])
+
             status_counts = ApplicationSelector.status_counts(
                 application.recruitment
             )
@@ -801,6 +838,10 @@ class ApplicationFeeAPIView(BaseAPIView):
                 fields=["fee_paid", "fee_paid_at"]
             )
 
+            # "Seen by the club": somebody at the gate acted on it, a repeat
+            # tap included.
+            mark_seen([application.id])
+
             logger.info(
                 f"{TAG} | application={application.id} | "
                 f"fee_paid={application.fee_paid} | "
@@ -878,6 +919,9 @@ class BulkApplicationFeeAPIView(BaseAPIView):
                 application_ids=serializer.validated_data["application_ids"],
                 fee_paid=serializer.validated_data["fee_paid"],
             )
+
+            # "Seen by the club": the ones whose fee actually changed.
+            mark_seen(result["updated"])
 
             updated_count = len(result["updated"])
             skipped_count = len(result["skipped"])
@@ -976,6 +1020,9 @@ class MessageApplicantsAPIView(BaseAPIView):
                 message=f"Message queued for {queued} player(s)",
                 data=result,
             )
+
+        except PlanError as e:
+            return plan_error_response(e)
 
         except PermissionDenied as e:
             detail = str(getattr(e, "detail", e))
@@ -1077,6 +1124,50 @@ class TrialPassAPIView(BaseAPIView):
             return response_data(
                 success=True,
                 data=build_trial_pass(application),
+            )
+
+        except Exception as e:
+            logger.error(f"{TAG} | Error | {str(e)}")
+            return response_data(
+                success=False,
+                message="Something went wrong",
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error=str(e)
+            )
+
+
+class ApplicationInsightsAPIView(BaseAPIView):
+    """
+    GET /recruitments/applications/<application_id>/insights
+
+    THE APPLICANT ONLY, about their own application. Someone else's, a
+    missing one and one on a deleted trial are the same 404.
+
+    Locked (no ``person.application_insights``) is still 200, never 403:
+    ``{locked: true, applicants_count, seen_by_club_at: null,
+    applied_rank: null, match: null}``. Unlocked adds when the club first
+    opened it, "You were applicant #12", and how they match the trial today
+    (services/application_insights_service.py). Nothing here changes what the
+    club sees.
+    """
+
+    @player_required
+    def get(self, request, application_id):
+        TAG = "ApplicationInsightsAPIView"
+        try:
+            actor = request.actor
+
+            application = get_own_application(actor.user, application_id)
+            if application is None:
+                return response_data(
+                    success=False,
+                    message="Application not found",
+                    status_code=status.HTTP_404_NOT_FOUND
+                )
+
+            return response_data(
+                success=True,
+                data=application_insights(actor, application),
             )
 
         except Exception as e:

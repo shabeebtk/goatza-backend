@@ -33,6 +33,7 @@ from rest_framework_simplejwt.token_blacklist.models import (
 
 from apps.notifications.models import UserFCMToken
 from apps.organization.models import Organization, OrganizationMember
+from utils.background_jobs import enqueue
 from utils.emails import send_email_async
 from utils.otp_validation import generate_otp, verify_otp
 
@@ -268,6 +269,9 @@ def confirm_account_deletion(user, *, password=None, otp=None):
       5. Drop the FCM device tokens, so push stops immediately. Deleted rather
          than deactivated: a token is a device registration, and the account is
          not coming back to that device on its own.
+      6. After commit: end their squad places, and queue
+         ``billing.end_for_deleted_account`` so nothing they pay for charges
+         again.
 
     Raises ValidationError (400) for the orphaned-org and bad-credential cases.
     """
@@ -289,6 +293,16 @@ def confirm_account_deletion(user, *, password=None, otp=None):
     # erased), requests and invites go, and each squad is recounted. After
     # commit, and never allowed to break the deletion itself.
     transaction.on_commit(lambda: _end_squad_memberships(user))
+
+    # Billing: their own subscriptions are cancelled now and any club's they
+    # paid for at period end, so the card or UPI mandate stops being charged
+    # (apps/billing/services/account_closure.py). enqueue defers to after
+    # commit and never raises; the nightly purge runs it again as the safety
+    # net. Imported here, as the squads service is, so loading this module
+    # never pulls in billing's services.
+    from apps.billing.tasks import end_for_deleted_account
+
+    enqueue(end_for_deleted_account, args=(str(user.id),))
 
     logger.info(
         f"Account deletion confirmed | user={user.id} "

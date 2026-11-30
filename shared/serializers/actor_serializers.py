@@ -9,6 +9,8 @@ class ActorMiniSerializer(serializers.Serializer):
     name = serializers.CharField()
     avatar = serializers.CharField(allow_blank=True)
     type = serializers.CharField()
+    # The Pro badge: a column on the row already loaded (apps.billing).
+    is_pro = serializers.BooleanField()
 
     def to_representation(self, obj):
         # USER
@@ -19,6 +21,7 @@ class ActorMiniSerializer(serializers.Serializer):
                 "name": getattr(obj.profile, "name", "") if hasattr(obj, "profile") else "",
                 "avatar": getattr(obj.profile, "profile_photo", "") if hasattr(obj, "profile") else "",
                 "type": "user",
+                "is_pro": getattr(obj, "is_pro", False),
             }
 
         # ORGANIZATION
@@ -28,4 +31,5 @@ class ActorMiniSerializer(serializers.Serializer):
             "name": obj.name,
             "avatar": getattr(obj.profile, "logo", "") if hasattr(obj, "profile") else "",
             "type": "organization",
+            "is_pro": getattr(obj, "is_pro", False),
         }

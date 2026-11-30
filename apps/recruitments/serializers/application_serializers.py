@@ -597,6 +597,11 @@ class MyApplicationListSerializer(serializers.ModelSerializer):
     # only ever built from the caller's own rows.
     can_give_feedback = serializers.SerializerMethodField()
     feedback_window_open = serializers.SerializerMethodField()
+    # APPLICATION INSIGHTS (Pro, person.application_insights). The view reads
+    # the entitlement ONCE per request and passes it as context["insights"];
+    # without it (or false) the stamp stays null and insights_locked is true.
+    seen_by_club_at = serializers.SerializerMethodField()
+    insights_locked = serializers.SerializerMethodField()
 
     class Meta:
         model = RecruitmentApplication
@@ -621,10 +626,20 @@ class MyApplicationListSerializer(serializers.ModelSerializer):
             # BOTH are true; see feedback_window.py.
             "can_give_feedback",
             "feedback_window_open",
+            "seen_by_club_at",
+            "insights_locked",
         ]
 
     def get_session(self, obj):
         return application_session_payload(obj)
+
+    def get_seen_by_club_at(self, obj):
+        if not self.context.get("insights") or obj.first_viewed_at is None:
+            return None
+        return serializers.DateTimeField().to_representation(obj.first_viewed_at)
+
+    def get_insights_locked(self, obj):
+        return not self.context.get("insights")
 
     # A removed recruitment is never asked about: the feedback endpoint
     # refuses it, and a prompt that 400s is exactly what these flags prevent.

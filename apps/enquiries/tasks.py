@@ -36,3 +36,17 @@ def purge_closed_enquiries():
     redelivery finds the rows already gone.
     """
     call_command("purge_closed_enquiries")
+
+
+@shared_task(name="enquiries.send_follow_up_reminders", acks_late=True)
+def send_follow_up_reminders():
+    """
+    Tell members about the follow-up reminders that are due. Every 10 minutes.
+
+    ``acks_late=True`` although it notifies, because a redelivery CANNOT tell
+    anyone twice: each reminder is claimed by a conditional UPDATE
+    (``follow_up_sent_at`` NULL → now) before its notification is written, and
+    only the run whose UPDATE changed the row sends. The notification's dedup
+    key is the belt to that claim's braces.
+    """
+    call_command("send_enquiry_follow_ups")

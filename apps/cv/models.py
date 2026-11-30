@@ -53,6 +53,20 @@ class PlayerCVSettings(BaseUUIDModel):
     show_achievements = models.BooleanField(default=True)
     show_highlights = models.BooleanField(default=True)
 
+    # The design and the "Made with Goatza" mark (Pro, person.cv_designs).
+    # STORED here; what the CV shows is resolved at read time
+    # (cv/design.py): without the entitlement it is classic with the mark,
+    # and the stored choice comes back with Pro.
+    class Design(models.TextChoices):
+        CLASSIC = "classic", "Classic"
+        PITCH = "pitch", "Pitch"
+        MINIMAL = "minimal", "Minimal"
+
+    design = models.CharField(
+        max_length=10, choices=Design.choices, default=Design.CLASSIC
+    )
+    show_branding = models.BooleanField(default=True)
+
     # Denormalized counter, maintained by CVService.record_view — one count per
     # IP per half hour, so a refresh loop cannot inflate it.
     views_count = models.PositiveIntegerField(default=0)

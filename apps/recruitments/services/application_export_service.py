@@ -12,7 +12,8 @@ and openpyxl turns any such string into one on assignment — so a player called
 ``=HYPERLINK("http://…","Click")`` would hand the org a live link. Every
 player-supplied value goes through ``_write_text``, which pins the cell to the
 string type and sets Excel's own quote-prefix flag, so it is stored and shown
-as the text it is.
+as the text it is. The helpers live in ``utils/spreadsheets.py``, shared with
+the enquiries export; the names below are kept as aliases.
 """
 
 import io
@@ -28,6 +29,13 @@ from apps.recruitments.models import Recruitment, RecruitmentApplication
 from apps.recruitments.serializers.recruitment_list_serializers import (
     application_session_payload,
 )
+from utils.spreadsheets import (
+    FORMULA_PREFIXES as _FORMULA_PREFIXES,  # noqa: F401 (kept for callers)
+    MAX_WIDTH as _MAX_WIDTH,
+    MIN_WIDTH as _MIN_WIDTH,
+    safe_text as _safe_text,
+    write_text as _write_text,
+)
 from utils.transactional_emails import (
     STATUS_EMAIL_COPY,
     format_clock,
@@ -40,15 +48,6 @@ MAX_ROWS = 100
 
 SHEET_TITLE = "Applicants"
 
-# What a spreadsheet reads as the start of a formula. Tab and CR are on the
-# OWASP list too: some importers strip them and then see the "=" behind.
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-
-# Column widths, in characters. Capped so one long answer does not push the
-# rest of the sheet off screen; the full text is still in the cell.
-_MIN_WIDTH = 8
-_MAX_WIDTH = 50
-
 _STATUS_LABELS = dict(RecruitmentApplication.Status.choices)
 _SELF_OUTCOME_LABELS = dict(RecruitmentApplication.SelfOutcome.choices)
 
@@ -56,23 +55,6 @@ _SELF_OUTCOME_LABELS = dict(RecruitmentApplication.SelfOutcome.choices)
 # addedGenderWord): only when the CATEGORY names one, and not when its title
 # already says it.
 _TITLE_NAMES_GENDER = re.compile(r"(boys|girls|men|women)", re.IGNORECASE)
-
-
-def _safe_text(value):
-    """``value`` as plain text — never None, never a formula."""
-    if value is None:
-        return ""
-    return str(value)
-
-
-def _write_text(cell, value):
-    """Write player text so a spreadsheet can only ever show it, not run it."""
-    text = _safe_text(value)
-    cell.value = text
-    # openpyxl has already decided "=..." is a formula; this undoes that.
-    cell.data_type = "s"
-    if text.startswith(_FORMULA_PREFIXES):
-        cell.quotePrefix = True
 
 
 def _yes_no(value):

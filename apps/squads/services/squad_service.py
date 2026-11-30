@@ -14,6 +14,8 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
 from apps.organization.models import Organization, OrganizationMember
 from apps.organization.permissions import OrgPermission
 from apps.sports.models import Sport
@@ -155,6 +157,23 @@ class SquadService:
         base = settings.FRONTEND_BASE_URL.rstrip("/")
         return f"{base}/squad-invite/{squad.invite_token}"
 
+    @staticmethod
+    def _require_room(organization, live):
+        """
+        Room for one more squad when the org has ``live``: PlanLimitReached
+        when its plan says no, ``squad_limit`` at the cap everybody has.
+        """
+        account = entitlements.account_for_org(organization)
+        ceiling = SquadService.MAX_SQUADS_PER_ORG
+        refused = entitlements.check_limit(
+            account, FeatureKey.ORG_SQUADS, live, ceiling=ceiling
+        )
+        if refused == entitlements.CEILING:
+            limit = entitlements.effective_limit(
+                account, FeatureKey.ORG_SQUADS, ceiling=ceiling
+            )
+            raise SquadError("squad_limit", f"You can have up to {limit} squads.")
+
     # -----------------------------------------------------------------
     # CREATE / EDIT
     # -----------------------------------------------------------------
@@ -170,15 +189,12 @@ class SquadService:
             Organization.objects.select_for_update().filter(id=organization.id).first()
             member = relock_actor(member, MANAGE)
 
-            if (
+            SquadService._require_room(
+                organization,
                 Squad.objects
                 .filter(organization=organization, is_deleted=False)
-                .count() >= SquadService.MAX_SQUADS_PER_ORG
-            ):
-                raise SquadError(
-                    "squad_limit",
-                    f"You can have up to {SquadService.MAX_SQUADS_PER_ORG} squads.",
-                )
+                .count(),
+            )
 
             _require_name_free(organization, fields["name"])
 

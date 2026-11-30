@@ -11,12 +11,17 @@ to "My child".
 Spam never reaches this table: a filled honeypot is answered like a success
 and nothing is written, and a refused submission writes nothing either.
 
+FOLLOW-UP REMINDERS (Pro, ``org.enquiry_tools``): a member sets
+``follow_up_at``; ``send_follow_up_reminders`` (every 10 minutes) tells them
+once it is due, while the enquiry is still open (services/follow_up_service.py).
+
 RETENTION: an enquiry closed (joined / not interested) more than 365 days ago
 is deleted by ``purge_closed_enquiries``. The account purge deletes the
 enquiries a purged user sent. An org's enquiries cascade with the org.
 """
 
 from django.db import models
+from django.db.models import Q
 
 from apps.accounts.models import User
 from apps.organization.models import (
@@ -134,6 +139,22 @@ class Enquiry(BaseUUIDModel):
     )
 
     alert_emailed_at = models.DateTimeField(null=True, blank=True)
+
+    # A follow-up reminder (Pro to SET, anyone to clear). ``follow_up_by`` is
+    # the member who set it and the one told; ``follow_up_sent_at`` is stamped
+    # by the job's claim, so a reminder fires once. Setting a new time clears
+    # it; clearing the reminder clears all three; joined / not_interested
+    # clears one that hasn't fired.
+    follow_up_at = models.DateTimeField(null=True, blank=True)
+    follow_up_by = models.ForeignKey(
+        OrganizationMember,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    follow_up_sent_at = models.DateTimeField(null=True, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -144,6 +165,16 @@ class Enquiry(BaseUUIDModel):
         indexes = [
             models.Index(fields=["organization", "status", "created_at"]),
             models.Index(fields=["phone", "created_at"]),
+            # What the reminder job scans: set and not yet sent. Partial, so
+            # the index holds only the handful of reminders waiting, never
+            # the whole table.
+            models.Index(
+                fields=["follow_up_at"],
+                condition=Q(
+                    follow_up_at__isnull=False, follow_up_sent_at__isnull=True
+                ),
+                name="enquiry_follow_up_due",
+            ),
         ]
 
     def __str__(self):

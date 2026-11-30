@@ -1,5 +1,5 @@
 from datetime import timedelta
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from apps.notifications.models import Notification
 from apps.notifications.services.deeplink_service import build_notification_url
@@ -99,6 +99,124 @@ PUBLICATION_FAILED_TITLES = {
     "post": "Your post couldn't be published",
     "highlight": "Your highlight couldn't be added",
 }
+
+# Trial alerts. The digest names at most this many trials in `data`; `count`
+# is still the real total.
+TRIAL_DIGEST_MAX_IDS = 10
+
+
+def trial_reasons_line(reasons) -> str:
+    """
+    "Striker · 12 km · U17", "Remote · U17": why a trial matched, pre-rendered
+    into the trial_match row so the push and the list never re-derive it.
+    Missing parts are left out; with nothing else to say it names the sport.
+    """
+    reasons = reasons or {}
+    parts = []
+    positions = [p for p in (reasons.get("positions") or []) if p]
+    if positions:
+        parts.append(", ".join(positions))
+    if reasons.get("is_remote"):
+        parts.append("Remote")
+    elif reasons.get("distance_km") is not None:
+        parts.append(f"{reasons['distance_km']} km")
+    if reasons.get("age_category"):
+        parts.append(reasons["age_category"])
+    if not parts and reasons.get("sport"):
+        parts.append(reasons["sport"])
+    return " · ".join(parts)
+
+
+def trial_match_copy(data, club_name) -> tuple:
+    """(title, body) for a trial_match, from `data` and the club's name.
+    Shared with grouping_service so in-app + push text can't drift."""
+    recruitment_title = data.get("recruitment_title", "") or "a trial"
+    line = data.get("reasons_line", "")
+    title = f"New trial for you — {recruitment_title}"
+    body = f"{club_name} · {line}" if line else club_name
+    return title, body
+
+
+def promoted_trial_copy(data, club_name) -> tuple:
+    """(title, body) for a promoted_trial: a boosted trial's one push. The
+    word "Promoted" is ALWAYS in it (Plans rule 6: paid reach is labelled)."""
+    recruitment_title = data.get("recruitment_title", "") or "a trial"
+    line = data.get("reasons_line", "")
+    title = f"Trial near you — {recruitment_title}"
+    body = f"{club_name} · Promoted · {line}" if line else f"{club_name} · Promoted"
+    return title, body
+
+
+def _plural(count, one, many) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def boost_ended_copy(data) -> tuple:
+    """(title, body) for a boost_ended, from `data` alone."""
+    title = data.get("title", "") or "Your boost"
+    reach = int(data.get("reach") or 0)
+    taps = int(data.get("taps") or 0)
+    return (
+        "Your boost has ended",
+        f"{title} · {_plural(reach, 'person', 'people')} reached · "
+        f"{_plural(taps, 'tap', 'taps')}",
+    )
+
+
+BOOST_STOPPED_TITLE = "Your boost was stopped"
+
+
+def boost_stopped_copy(data) -> tuple:
+    """(title, body) for a boost_stopped, from `data` alone.
+
+    The body names the boost first, "{title} · {reason} {n} credits are back
+    in your wallet.", so a club with three boosts can tell which one. The
+    credits sentence is left out when nothing came back. The body is held to
+    the push length the other pushes use (``REMOVED_PUSH_BODY_MAX``): a long
+    title is cut with "…", never the sentences. A row written without a
+    `title` in `data` reads as it always did: the sentences alone.
+    """
+    reason = data.get("reason_sentence", "") or "This boost was stopped."
+    refunded = int(data.get("refunded") or 0)
+    if refunded > 0:
+        verb = "is" if refunded == 1 else "are"
+        sentences = (
+            f"{reason} {_plural(refunded, 'credit', 'credits')} {verb} back "
+            f"in your wallet."
+        )
+    else:
+        sentences = reason
+    title = (data.get("title") or "").strip()
+    if not title:
+        return BOOST_STOPPED_TITLE, sentences
+    rest = f" · {sentences}"
+    room = max(1, REMOVED_PUSH_BODY_MAX - len(rest))
+    return BOOST_STOPPED_TITLE, f"{_truncate(title, room)}{rest}"
+
+
+def boost_stopped_list_text(data) -> str:
+    """The list row's text for a boost_stopped. With the boost's title it is
+    the push body, which starts with the title; a row without one keeps the
+    text it always had ("Your boost was stopped · {sentences}")."""
+    title, body = boost_stopped_copy(data)
+    if (data.get("title") or "").strip():
+        return body
+    return f"{title} · {body}"
+
+
+def trial_digest_copy(data) -> tuple:
+    """(title, body) for a trial_digest, from `data` alone. Shared with
+    grouping_service so in-app + push text can't drift."""
+    count = int(data.get("count") or 0)
+    first_title = data.get("first_title", "")
+    first_club = data.get("first_club", "")
+    if count <= 1:
+        return "A new trial matches you", f"{first_title} · {first_club}"
+    return (
+        f"{count} new trials match you",
+        f"{first_title} — {first_club}, and {count - 1} more",
+    )
+
 
 # Organization-members notifications, whose copy is built from `data` alone.
 ORG_MEMBER_TYPES = (
@@ -222,6 +340,19 @@ def enquiry_copy(data) -> tuple:
     program = data.get("program_name") or "General enquiry"
     who = f"{name}, {age}" if age else name
     return "New enquiry", f"{who} · {program}"
+
+
+def enquiry_follow_up_copy(data) -> tuple:
+    """
+    ``(title, body)`` for an enquiry_follow_up row — "Follow up: Aarav Menon" /
+    "U12 Football · you asked to be reminded". From ``data`` alone, shared
+    with grouping_service so the push and the list can't drift. Never a phone
+    number or an age.
+    """
+    data = data or {}
+    name = data.get("player_name") or "an enquiry"
+    program = data.get("program_name") or "Enquiry"
+    return f"Follow up: {name}", f"{program} · you asked to be reminded"
 
 
 def _org_data(organization) -> dict:
@@ -463,6 +594,20 @@ def build_notification_payload(notification: "Notification") -> dict:
         # where to be.
         body = reporting or f"{actor_name} · tap for your pass"
 
+    elif notification.type == Notification.Type.TRIAL_MATCH:
+        title, body = trial_match_copy(notification.data, actor_name)
+
+    elif notification.type == Notification.Type.TRIAL_DIGEST:
+        title, body = trial_digest_copy(notification.data)
+
+    elif notification.type == Notification.Type.PROMOTED_TRIAL:
+        title, body = promoted_trial_copy(notification.data, actor_name)
+
+    elif notification.type == Notification.Type.BOOST_ENDED:
+        title, body = boost_ended_copy(notification.data)
+
+    elif notification.type == Notification.Type.BOOST_STOPPED:
+        title, body = boost_stopped_copy(notification.data)
 
     elif notification.type == Notification.Type.CAREER_VERIFICATION_REQUEST:
         entry_title = notification.data.get("entry_title", "a career entry")
@@ -535,6 +680,9 @@ def build_notification_payload(notification: "Notification") -> dict:
 
     elif notification.type == Notification.Type.ENQUIRY_RECEIVED:
         title, body = enquiry_copy(notification.data)
+
+    elif notification.type == Notification.Type.ENQUIRY_FOLLOW_UP:
+        title, body = enquiry_follow_up_copy(notification.data)
 
     return {
         "type": notification.type,
@@ -1069,6 +1217,153 @@ class NotificationService:
         )
         _dispatch(notification)
 
+    # ──────────────────────────────────────────
+    # TRIAL ALERTS (a new trial that fits → player)
+    # ──────────────────────────────────────────
+    @staticmethod
+    def _create_once(dedup_key, **fields):
+        """
+        Create a deduplicated row, or None when one with this key exists.
+        The insert runs in its own savepoint so a lost race on the unique
+        ``dedup_key`` is a quiet None, not a broken transaction.
+        """
+        if Notification.objects.filter(dedup_key=dedup_key).exists():
+            return None
+        try:
+            with transaction.atomic():
+                return Notification.objects.create(dedup_key=dedup_key, **fields)
+        except IntegrityError:
+            return None
+
+    @staticmethod
+    def trial_match(actor_org, recipient_user, recruitment, reasons):
+        """
+        The instant alert: a club just published a trial that fits this
+        player. Called ONLY from the ``recruitments.match_trial_alerts`` task,
+        after it has claimed the player's TrialAlert row (pending → sent), so
+        it runs at most once per (trial, player); the dedup key is the belt
+        to that claim's braces.
+
+        The reasons line is pre-rendered into ``data``: the push is built from
+        ``data`` alone. Ungrouped: each trial is its own decision.
+        """
+        notification = NotificationService._create_once(
+            f"trial_match:{recruitment.id}:{recipient_user.id}",
+            type=Notification.Type.TRIAL_MATCH,
+            recruitment=recruitment,
+            data={
+                "recruitment_id": str(recruitment.id),
+                "recruitment_title": recruitment.title,
+                "reasons_line": trial_reasons_line(reasons),
+            },
+            **NotificationService._actor_kwargs(actor_org=actor_org),
+            **NotificationService._recipient_kwargs(
+                recipient_user=recipient_user
+            ),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
+
+    @staticmethod
+    def trial_digest(recipient_user, alerts, day):
+        """
+        The evening summary of the day's matching trials. ``alerts`` are the
+        TrialAlert rows the digest run just claimed for this player, newest
+        first, with ``recruitment__organization`` loaded.
+
+        NO ACTOR, like moderation_warning: Goatza is speaking, about trials
+        from several clubs. One per player per IST ``day`` (the dedup key).
+        """
+        first = alerts[0].recruitment
+        notification = NotificationService._create_once(
+            f"trial_digest:{recipient_user.id}:{day.isoformat()}",
+            type=Notification.Type.TRIAL_DIGEST,
+            data={
+                "count": len(alerts),
+                "recruitment_ids": [
+                    str(alert.recruitment_id)
+                    for alert in alerts[:TRIAL_DIGEST_MAX_IDS]
+                ],
+                "first_title": first.title,
+                "first_club": first.organization.name,
+            },
+            **NotificationService._recipient_kwargs(
+                recipient_user=recipient_user
+            ),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
+
+
+    # ──────────────────────────────────────────
+    # BOOSTS (apps/boosts)
+    # ──────────────────────────────────────────
+    @staticmethod
+    def promoted_trial(actor_org, recipient_user, recruitment, reasons, boost_id):
+        """
+        A boosted trial's ONE push to a player it fits. Called ONLY from the
+        ``boosts.push_trial`` task; the dedup key (boost, player) is what
+        makes a redelivered task send nothing twice. Returns the row, or None
+        when this player already had it.
+        """
+        notification = NotificationService._create_once(
+            f"promoted_trial:{boost_id}:{recipient_user.id}",
+            type=Notification.Type.PROMOTED_TRIAL,
+            recruitment=recruitment,
+            data={
+                "recruitment_id": str(recruitment.id),
+                "recruitment_title": recruitment.title,
+                "reasons_line": trial_reasons_line(reasons),
+                "boost_id": str(boost_id),
+            },
+            **NotificationService._actor_kwargs(actor_org=actor_org),
+            **NotificationService._recipient_kwargs(
+                recipient_user=recipient_user
+            ),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
+
+    @staticmethod
+    def _boost_data(boost, **extra) -> dict:
+        data = {"boost_id": str(boost.id), "title": boost.title, **extra}
+        if boost.organization_id:
+            data["organization"] = _org_data(boost.organization)
+        return data
+
+    @staticmethod
+    def boost_ended(boost, recipient_user, *, reach, taps):
+        """A boost ran its course: to one person, once per (boost, person)."""
+        notification = NotificationService._create_once(
+            f"boost_ended:{boost.id}:{recipient_user.id}",
+            type=Notification.Type.BOOST_ENDED,
+            data=NotificationService._boost_data(boost, reach=reach, taps=taps),
+            **NotificationService._actor_kwargs(actor_org=boost.organization),
+            **NotificationService._recipient_kwargs(recipient_user=recipient_user),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
+
+    @staticmethod
+    def boost_stopped(boost, recipient_user, *, reason_sentence, refunded):
+        """A boost was stopped (its target went, or Goatza stopped it): to one
+        person, once per (boost, person). A cancel by the owner sends none."""
+        notification = NotificationService._create_once(
+            f"boost_stopped:{boost.id}:{recipient_user.id}",
+            type=Notification.Type.BOOST_STOPPED,
+            data=NotificationService._boost_data(
+                boost, reason_sentence=reason_sentence, refunded=refunded,
+            ),
+            **NotificationService._actor_kwargs(actor_org=boost.organization),
+            **NotificationService._recipient_kwargs(recipient_user=recipient_user),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
 
     @staticmethod
     def career_add_prompt(actor_org, recipient_user, recruitment, application_id):
@@ -1568,6 +1863,40 @@ class NotificationService:
 
             if not already_waiting:
                 _dispatch(notification)
+
+    @staticmethod
+    def enquiry_follow_up(enquiry, recipient_user):
+        """
+        A follow-up reminder is due. Called ONLY by the reminder job
+        (``enquiries.follow_up_service``), after it has claimed the enquiry's
+        reminder (``follow_up_sent_at`` NULL → now), so it runs once per
+        reminder; the dedup key is the belt to that claim's braces.
+
+        The key is the enquiry and the reminder's time — a new time is a new
+        reminder — plus the recipient, because the dedup column is unique
+        across the table and a reminder whose setter left goes to every
+        holder of enquiries.manage (the enquiry_received shape).
+
+        Ungrouped, with a push: the person asked for exactly this nudge. Never
+        a phone number or an age in ``data`` or the push.
+        """
+        organization = enquiry.organization
+        stamp = int(enquiry.follow_up_at.timestamp())
+        notification = NotificationService._create_once(
+            f"enquiry_follow_up:{enquiry.id}:{stamp}:{recipient_user.id}",
+            type=Notification.Type.ENQUIRY_FOLLOW_UP,
+            data={
+                "organization": _org_data(organization),
+                "enquiry_id": str(enquiry.id),
+                "player_name": enquiry.player_name,
+                "program_name": enquiry.program_name,
+            },
+            **NotificationService._actor_kwargs(actor_org=organization),
+            **NotificationService._recipient_kwargs(recipient_user=recipient_user),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
 
     @staticmethod
     def squad_invite(membership):

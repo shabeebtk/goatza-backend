@@ -21,7 +21,11 @@ class InboxTests(EnquiryTestBase):
         data = self.inbox_get(self.staff, status="new").data["data"]
         self.assertEqual(len(data["items"]), 1)
         self.assertEqual(
-            data["counts"], {"new": 1, "contacted": 1, "joined": 1, "not_interested": 0}
+            data["counts"],
+            {
+                "new": 1, "contacted": 1, "joined": 1, "not_interested": 0,
+                "follow_ups_due": 0,
+            },
         )
 
         data = self.inbox_get(self.owner, program_id=str(self.program.id)).data["data"]

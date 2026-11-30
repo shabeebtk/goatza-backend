@@ -57,6 +57,9 @@ class OrgPermission(models.TextChoices):
     # Coaches get neither by default: an enquiry carries a parent's phone.
     PAGE_MANAGE = "page.manage", "Edit the organization's page"
     ENQUIRIES_MANAGE = "enquiries.manage", "Handle enquiries"
+    # The org's plan and, from Phase 2, its payments (apps/billing). Owners
+    # only. READING the plan is not behind it: whoever hits a limit may see it.
+    BILLING_MANAGE = "billing.manage", "Manage the plan and payments"
 
 
 # Keyed by role VALUE, not OrganizationMember.Role, for the import reason above.
@@ -119,6 +122,9 @@ DENIED_MESSAGES = {
     ),
     OrgPermission.ENQUIRIES_MANAGE.value: (
         "Only owners and staff can handle enquiries."
+    ),
+    OrgPermission.BILLING_MANAGE.value: (
+        "Only the organization's owners can manage the plan."
     ),
 }
 

@@ -159,6 +159,16 @@ class User(BaseUUIDModel, AbstractBaseUser, PermissionsMixin):
         default=GuardianConsentStatus.NOT_NEEDED,
     )
 
+    # The Pro badge. A cache of what apps.billing answers, so a feed can show it
+    # beside every avatar without a query per row. Written ONLY by
+    # billing.services.badge_service and rebuildable with sync_plan_badges.
+    # Nothing is ever gated, ranked or listed by it.
+    is_pro = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Denormalized by apps.billing; never edit by hand.",
+    )
+
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -22,6 +22,7 @@ one place, and every count behind a limit is read after it.
 from django.db import IntegrityError, transaction
 from rest_framework.exceptions import PermissionDenied
 
+from apps.billing import entitlements
 from apps.organization.models import OrganizationMember
 from apps.organization.permissions import (
     OrgPermission,
@@ -90,6 +91,21 @@ def lock_page(organization):
         pass
 
     return PageSettings.objects.select_for_update().get(organization=organization)
+
+
+def require_room(organization, key, used, ceiling, code, sentence):
+    """
+    Room for one more when the org has ``used``: PlanLimitReached when its plan
+    says no, else this page's own ``code`` at the cap everybody has.
+    ``sentence`` takes the number as ``{limit}``.
+
+    Call it under ``lock_page``, with the count the service already made.
+    """
+    account = entitlements.account_for_org(organization)
+    refused = entitlements.check_limit(account, key, used, ceiling=ceiling)
+    if refused == entitlements.CEILING:
+        limit = entitlements.effective_limit(account, key, ceiling=ceiling)
+        raise PageError(code, sentence.format(limit=limit))
 
 
 def relock_actor(member, perm=MANAGE, message=ACTOR_LOST_MESSAGE):

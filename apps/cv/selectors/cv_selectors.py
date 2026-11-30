@@ -37,6 +37,7 @@ from core.selectors.public_profile_selectors import (
     public_achievements_for,
     public_career_entries_for,
 )
+from apps.cv.design import resolve_design
 from apps.cv.models import PlayerCVSettings
 from apps.cv.serializers.cv_serializers import PublicCVContactSerializer
 from apps.highlights.selectors.highlight_selectors import visible_highlights_for
@@ -125,9 +126,14 @@ def cv_payload(user, settings, actor=None):
         if primary_sport:
             primary_sport.pop("attributes", None)
 
+    # The EFFECTIVE design and mark: the owner's plan decides what shows,
+    # their stored choice is kept for when it allows it again.
+    design = resolve_design(settings)
     data = {
         "profile": profile,
         "views_count": settings.views_count,
+        "design": design["effective_design"],
+        "show_branding": design["effective_show_branding"],
     }
 
     # Phone only, and only when there is one. The key is absent rather than

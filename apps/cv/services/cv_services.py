@@ -23,6 +23,9 @@ from django.db.models import F
 from rest_framework.exceptions import PermissionDenied
 
 from apps.accounts.models import User
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
+from apps.cv.design import needs_designs
 from apps.cv.models import PlayerCVSettings
 from utils.cache import cache_add, cache_delete
 from utils.cache_keys import CacheKeys
@@ -44,6 +47,9 @@ TOGGLE_FIELDS = (
     "show_career",
     "show_achievements",
     "show_highlights",
+    # Pro to set anything but classic / branding on (``needs_designs``).
+    "design",
+    "show_branding",
 )
 
 
@@ -148,6 +154,16 @@ class CVService:
         off must not watch it stay up for another 59 seconds.
         """
         user = CVService.require_player(actor)
+
+        # A design other than classic, or the mark off, is Pro — asked of the
+        # VALUE sent, so a Free account can't re-save a design it chose on
+        # Pro. Classic and branding on are always allowed. PlanError reaches
+        # the view, which maps it above its broad except.
+        if needs_designs(payload):
+            entitlements.require(
+                entitlements.account_for_user(user), FeatureKey.PERSON_CV_DESIGNS
+            )
+
         settings = CVService._settings_for(user)
 
         changed = []
