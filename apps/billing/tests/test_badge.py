@@ -276,7 +276,10 @@ class PayloadTests(BadgeTestBase):
             self.assertEqual(response.status_code, 200)
             return queries
 
-        few, many = feed(1), feed(3)
+        # Both pages hold at least 4 posts, so both carry the Promoted slot's
+        # lookup (apps/boosts): a fixed cost, with no billing read while
+        # nothing is boosted.
+        few, many = feed(2), feed(4)
         self.assertEqual(len(few), len(many))
         for queries in (few, many):
             self.assertFalse(

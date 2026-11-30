@@ -142,6 +142,25 @@ def build_notification_url(notification) -> str:
         recruitment_id = notification.recruitment_id or data.get("recruitment_id", "")
         return f"{base}/recruitments/{recruitment_id}" if recruitment_id else fallback
 
+    if ntype == Notification.Type.PROMOTED_TRIAL:
+        # The posting, as a trial_match opens it.
+        recruitment_id = notification.recruitment_id or data.get("recruitment_id", "")
+        return f"{base}/recruitments/{recruitment_id}" if recruitment_id else fallback
+
+    if ntype in (Notification.Type.BOOST_ENDED, Notification.Type.BOOST_STOPPED):
+        # The boost's results. Always to a PERSON: their own boost lives in
+        # Settings; an org's in the admin space of the org in `data`.
+        boost_id = data.get("boost_id", "")
+        if not boost_id:
+            return fallback
+        organization_id = (
+            (data.get("organization") or {}).get("id", "")
+            or str(notification.actor_org_id or "")
+        )
+        if organization_id:
+            return f"{_admin_base(organization_id)}/boosts/{boost_id}"
+        return f"/settings/boosts/{boost_id}"
+
     if ntype == Notification.Type.TRIAL_DIGEST:
         # One trial: that trial. Several: the player's matched list, which is
         # where the rest of them are.

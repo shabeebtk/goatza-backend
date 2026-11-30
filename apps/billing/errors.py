@@ -104,6 +104,11 @@ def plan_error_response(exc):
 #   forbidden 403              not_found 404              invalid_cursor 400
 #   throttled 429
 #
+# Credits (Phase 4A, apps/credits):
+#
+#   credits_closed 403         invalid 400 (a ``kind`` that isn't one)
+#   invalid_pack 400           not_enough_credits 400 (4B's spends)
+#
 # ``forbidden`` and ``throttled`` come from DRF's own exceptions, mapped by
 # ``views.billing_views.BillingErrorsMixin``; everything else is a BillingError.
 

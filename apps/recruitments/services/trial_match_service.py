@@ -104,6 +104,28 @@ OPEN_VISIBILITIES = (
 )
 
 
+def positions_rule_out(trial_position_ids, player_position_ids, sport_position_ids):
+    """
+    Rule 4's positions half, the one spelling of it: a player is ruled out
+    ONLY when the trial lists positions AND the player lists positions in the
+    trial's sport AND none overlap. Shared with the boosts delivery, which
+    asks the same question of one viewer.
+    """
+    if not trial_position_ids:
+        return False
+    theirs = set(player_position_ids) & set(sport_position_ids)
+    return bool(theirs) and not theirs & set(trial_position_ids)
+
+
+def fits(match, context, trial_position_ids, sport_position_ids):
+    """Rule 4 for one scored player: eligible, the sport, the positions."""
+    if not match.is_eligible or match.sport_match == SPORT_NONE:
+        return False
+    return not positions_rule_out(
+        trial_position_ids, context.position_ids, sport_position_ids
+    )
+
+
 @dataclass(frozen=True)
 class TrialMatch:
     """One player the trial suits, and why."""
@@ -244,6 +266,15 @@ class TrialMatchService:
             )
             .first()
         )
+
+    @classmethod
+    def trial_points(cls, recruitment, now=None):
+        """
+        Where the trial is, as ``[(lat, lng), ...]`` ([] when nowhere): the
+        public name of the rule below, for boosts (a boosted trial's audience
+        is measured from exactly the places its alerts are).
+        """
+        return cls._trial_points(recruitment, now or timezone.now())
 
     @staticmethod
     def _trial_points(recruitment, now):
@@ -391,13 +422,8 @@ class TrialMatchService:
             recruitment.distance_km = distance
             match = MatchScoreService.score(recruitment, context, now)
 
-            if not match.is_eligible or match.sport_match == SPORT_NONE:
+            if not fits(match, context, trial_position_ids, sport_position_ids):
                 continue
-
-            if trial_position_ids:
-                theirs = context.position_ids & sport_position_ids
-                if theirs and not theirs & trial_position_ids:
-                    continue
 
             matches.append(TrialMatch(
                 user_id=user_id,

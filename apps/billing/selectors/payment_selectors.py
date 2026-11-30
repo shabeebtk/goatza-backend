@@ -13,6 +13,7 @@ import json
 from datetime import datetime
 
 from django.conf import settings
+from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import Q
 
 from apps.billing.errors import BillingError
@@ -78,17 +79,30 @@ def payments_page(account, cursor="") -> dict:
     }
 
 
+def _payer(payment):
+    """Who went through checkout for a club's charge, or None."""
+    if payment.subscription is not None:
+        return payment.subscription.started_by
+    try:
+        return payment.credit_purchase.started_by
+    except ObjectDoesNotExist:
+        return None
+
+
 def receipt(account, payment_id) -> dict:
     """
     One receipt. Another account's id, or junk, is the same 404. The buyer's
-    email is the person's own, or for a club the member who paid.
+    email is the person's own, or for a club the member who paid: the one who
+    went through checkout for the subscription, or for a credit pack.
     """
     if not is_valid_uuid(str(payment_id)):
         raise BillingError("not_found", NOT_FOUND, 404)
     payment = (
         Payment.objects
         .filter(pk=payment_id, **account_fields(account))
-        .select_related("user", "subscription__started_by")
+        .select_related(
+            "user", "subscription__started_by", "credit_purchase__started_by"
+        )
         .first()
     )
     if payment is None:
@@ -97,7 +111,7 @@ def receipt(account, payment_id) -> dict:
     if payment.user_id:
         buyer_email = payment.user.email or ""
     else:
-        payer = payment.subscription.started_by if payment.subscription else None
+        payer = _payer(payment)
         buyer_email = (payer.email or "") if payer else ""
 
     return {

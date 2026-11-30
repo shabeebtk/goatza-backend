@@ -15,6 +15,11 @@ every amount in the currency's minor unit (paise). ``raw`` keeps the provider's
 own dict for whatever the dataclass does not name; nothing should need it for a
 decision.
 
+TWO WAYS TO PAY. A SUBSCRIPTION (Pro, and autopay credits) renews on its own;
+an ORDER (Phase 4A, a credit pack) is one payment for one amount. Both are
+verified the same way: a signature over OUR stored provider id, never one the
+browser sends back.
+
 A provider instance is ONE provider account: ``name`` ("razorpay") and
 ``account`` (its label, "primary"). A subscription stores both and is only ever
 handled by an instance built from what it stored (``registry.provider_for``).
@@ -71,6 +76,24 @@ class ProviderPayment:
     method: str
     method_detail: str
     created_at: datetime | None
+    # The order it paid (a credit pack), None when it paid a subscription.
+    order_id: str | None = None
+    raw: dict = field(default_factory=dict, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class ProviderOrder:
+    """
+    One one-time payment request (a credit pack). ``status`` is the provider's
+    own word: created, attempted, paid. ``receipt`` is OUR purchase id.
+    """
+
+    id: str
+    amount: int
+    currency: str
+    status: str
+    receipt: str
+    created_at: datetime | None
     raw: dict = field(default_factory=dict, repr=False, compare=False)
 
 
@@ -83,6 +106,7 @@ class ProviderEvent:
     subscription: ProviderSubscription | None
     payment: ProviderPayment | None
     created_at: datetime | None
+    order: ProviderOrder | None = None
     raw: dict = field(default_factory=dict, repr=False, compare=False)
 
 
@@ -234,6 +258,30 @@ class PaymentProvider(ABC):
     def fetch_payment(self, id) -> ProviderPayment:
         """One payment."""
 
+    @abstractmethod
+    def capture_payment(self, id, *, amount, currency) -> ProviderPayment:
+        """Capture an ``authorized`` payment for ``amount`` (the order's,
+        from our row); the captured payment."""
+
+    # ---- orders (one-time payments: credit packs) ----
+
+    @abstractmethod
+    def create_order(self, *, amount, currency, receipt, notes) -> ProviderOrder:
+        """
+        A new order for ``amount`` (minor units). ``receipt`` is OUR purchase
+        id, which the provider repeats back; ``notes`` are plain strings.
+        Payments on it are captured automatically.
+        """
+
+    @abstractmethod
+    def fetch_order(self, id) -> ProviderOrder:
+        """The provider's current view of one order."""
+
+    @abstractmethod
+    def fetch_order_payments(self, id) -> list:
+        """Every payment made against one order (``ProviderPayment``s),
+        failed ones included: how a paid order's payment is found."""
+
     # ---- signatures ----
 
     @abstractmethod
@@ -245,6 +293,15 @@ class PaymentProvider(ABC):
         ``provider_subscription_id`` MUST come from our own stored row, never
         from what the browser sends back: a signature over an id the client
         chose proves nothing about ours.
+        """
+
+    @abstractmethod
+    def verify_order_payment(self, *, order_id, payment_id, signature) -> bool:
+        """
+        Whether the provider's checkout really paid this order.
+
+        ``order_id`` MUST come from our own stored purchase, never from what
+        the browser sends back, for the same reason as ``verify_checkout``.
         """
 
     @abstractmethod
@@ -264,4 +321,13 @@ class PaymentProvider(ABC):
         """
         What the client hands to the provider's own checkout for our
         ``Subscription`` row: public values only, never a secret.
+        """
+
+    @abstractmethod
+    def order_checkout_options(self, order, *, user, account_name,
+                               description) -> dict:
+        """
+        The same for an order (a ``ProviderOrder``, or one rebuilt from our
+        stored purchase): public values only. ``order.receipt`` is our
+        purchase id and goes into the checkout's notes.
         """

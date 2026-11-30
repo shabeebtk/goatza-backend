@@ -63,7 +63,19 @@ def money(amount, currency):
 class BillingSettingsAdmin(admin.ModelAdmin):
     """One row, so the list is skipped: opening it opens the switches."""
 
-    fields = ("plans_live", "pricing_visible", "subscriptions_open", "updated_at")
+    fieldsets = (
+        ("Plans", {
+            "fields": ("plans_live", "pricing_visible", "subscriptions_open"),
+        }),
+        ("Credits and boosts (Phase 4)", {
+            "description": (
+                "Turn these two on together, once boosts are built (Phase "
+                "4B). Until credits_open is on, nobody sees or gets credits."
+            ),
+            "fields": ("credits_open", "boosts_open"),
+        }),
+        (None, {"fields": ("updated_at",)}),
+    )
     readonly_fields = ("updated_at",)
 
     def changelist_view(self, request, extra_context=None):
@@ -244,25 +256,35 @@ class PlanPriceInline(admin.TabularInline):
 
 @admin.register(Plan)
 class PlanAdmin(admin.ModelAdmin):
+    """
+    Membership plans (Free / Pro) and credits plans (monthly autopay credits,
+    ``Plan.kind``). A credits plan has no feature values, only a monthly
+    price and its ``monthly_credits``; ``Plan.clean`` holds the rules.
+    """
+
     list_display = (
         "name",
         "key",
+        "kind",
         "audience",
         "tier",
+        "monthly_credits",
         "is_default",
         "is_public",
         "sort_order",
     )
-    list_filter = ("audience", "tier", "is_public")
+    list_filter = ("kind", "audience", "tier", "is_public")
     search_fields = ("key", "name")
-    ordering = ("audience", "sort_order", "key")
+    ordering = ("kind", "audience", "sort_order", "key")
 
     fields = (
         "key",
+        "kind",
         "audience",
         "name",
         "tagline",
         "tier",
+        "monthly_credits",
         "is_default",
         "is_public",
         "sort_order",
@@ -275,7 +297,14 @@ class PlanAdmin(admin.ModelAdmin):
 
     def get_readonly_fields(self, request, obj=None):
         fields = super().get_readonly_fields(request, obj)
-        return fields if obj is None else ("key", "audience", *fields)
+        # The kind too: its subscriptions and values were made for it.
+        return fields if obj is None else ("key", "kind", "audience", *fields)
+
+    def get_inlines(self, request, obj):
+        # A credits plan includes no features: only its price is edited.
+        if obj is not None and obj.is_credits:
+            return [PlanPriceInline]
+        return super().get_inlines(request, obj)
 
     def save_related(self, request, form, formsets, change):
         super().save_related(request, form, formsets, change)

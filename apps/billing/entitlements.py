@@ -21,6 +21,10 @@ subscription that ``gives_access`` now, then the latest-starting active grant,
 then the audience's default plan. This is the only place that decides it;
 nothing else reads ``Subscription.status`` to gate anything.
 
+MEMBERSHIP ONLY. A credits plan (``Plan.kind`` "credits", autopay boost
+credits) never gives a plan, a feature or the badge: every plan read here
+skips it, beside a membership or alone.
+
 THE RULES THIS FILE HOLDS:
 
   * Missing data never blocks anyone. No feature row, no plan row, no cache:
@@ -65,6 +69,8 @@ FROM_PLAN = "plan"
 PLAN_FROM_SUBSCRIPTION = "subscription"
 PLAN_FROM_GRANT = "grant"
 PLAN_FROM_DEFAULT = "default"
+
+MEMBERSHIP = code_catalog.MEMBERSHIP
 
 PRO_BADGE = {
     PERSON: FeatureKey.PERSON_PRO_BADGE,
@@ -141,6 +147,9 @@ class Reader:
         # Newest first; a row from a cache entry written before this field
         # existed has none, which is a miss in get_account_rows anyway.
         for subscription in self.rows.get("subscriptions", ()):
+            # Plan.kind: a credits subscription never gives a plan.
+            if subscription.get("kind") != MEMBERSHIP:
+                continue
             if not gives_access(
                 subscription["status"],
                 subscription["starts_at"],
@@ -149,9 +158,17 @@ class Reader:
             ):
                 continue
             plan = self.catalog.plan_by_id(subscription["plan_id"])
-            if plan is not None and plan.audience == self.account.kind:
+            if self._gives(plan):
                 return plan
         return None
+
+    def _gives(self, plan):
+        """A plan that may be this account's: its audience, and a membership."""
+        return (
+            plan is not None
+            and plan.audience == self.account.kind
+            and plan.is_membership
+        )
 
     def _active_grant_plan(self):
         for grant in self.rows["grants"]:  # newest start first
@@ -160,7 +177,7 @@ class Reader:
             if grant["ends_at"] is not None and grant["ends_at"] <= self._now:
                 continue
             plan = self.catalog.plan_by_id(grant["plan_id"])
-            if plan is not None and plan.audience == self.account.kind:
+            if self._gives(plan):
                 return plan
         return None
 
@@ -174,8 +191,8 @@ class Reader:
         2. the latest-starting active grant                  → "grant"
         3. the audience's default plan                       → "default"
 
-        A subscription whose plan row is gone, or is for the other audience,
-        is skipped rather than trusted.
+        A subscription whose plan row is gone, is for the other audience, or
+        is a credits plan (``Plan.kind``), is skipped rather than trusted.
         """
         subscribed = self._subscribed_plan()
         if subscribed is not None:
@@ -294,6 +311,7 @@ class Reader:
             (plan, _plan_value(plan, feature))
             for plan in self.catalog.plans
             if plan.audience == self.account.kind
+            and plan.is_membership
             and plan.is_public
             and not plan.is_default
             and _is_better(feature, _plan_value(plan, feature), current)

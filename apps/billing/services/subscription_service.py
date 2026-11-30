@@ -10,9 +10,12 @@ rather than trusting the order events arrived in (``apply_state``).
 
 THE RULES THIS FILE HOLDS:
 
-  * One access-giving subscription per account. A second checkout is refused
-    (409); a switch or a resume is a NEW subscription that starts when the
-    current period ends (Razorpay can't change a UPI / eMandate one in place).
+  * One access-giving subscription per account AND KIND (``Plan.kind``): a
+    membership (Free / Pro) and a credits one (monthly boost credits) may be
+    live side by side, and each follows these rules on its own. A second
+    checkout of a kind is refused (409); a switch (membership only) or a
+    resume is a NEW subscription that starts when the current period ends
+    (Razorpay can't change a UPI / eMandate one in place).
   * A terminal state (cancelled, completed, expired) never goes back. halted →
     active is allowed: Razorpay does it when the customer pays.
   * Pro stays on while a renewal is retried (pending), goes when the retries
@@ -39,6 +42,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.billing.catalog import CREDITS, MEMBERSHIP
 from apps.billing.entitlements import (
     ORGANIZATION,
     PERSON,
@@ -82,6 +86,10 @@ CURRENCY = "INR"
 INTERVALS = ("month", "year")
 INTERVAL_WORDS = {"month": "Monthly", "year": "Yearly"}
 
+# Plan.kind. Membership is what entitlements read; credits is autopay boost
+# credits and never gives a plan, a feature or the badge.
+KINDS = (MEMBERSHIP, CREDITS)
+
 # ---------------------------------------------------------------------
 # Sentences
 # ---------------------------------------------------------------------
@@ -103,6 +111,8 @@ INVALID_SIGNATURE_MESSAGE = (
     "back automatically."
 )
 NOT_FOUND_MESSAGE = "This checkout wasn't found."
+CREDITS_CLOSED_MESSAGE = "Credits aren't available yet."
+INVALID_KIND_MESSAGE = "Choose membership or credits."
 
 
 def _wrong_audience_message(plan):
@@ -154,12 +164,37 @@ def _require_manage(actor):
         raise _forbidden()
 
 
+def _settings_row():
+    return BillingSettings.objects.filter(pk=BillingSettings.SOLO_PK).first()
+
+
 def _require_open():
-    settings_row = BillingSettings.objects.filter(
-        pk=BillingSettings.SOLO_PK
-    ).first()
+    settings_row = _settings_row()
     if not (settings_row and settings_row.subscriptions_open):
         raise _closed()
+
+
+def credits_closed():
+    return BillingError("credits_closed", CREDITS_CLOSED_MESSAGE, 403)
+
+
+def require_credits_open():
+    """Packs and credits plans are sold only while ``credits_open`` is on."""
+    settings_row = _settings_row()
+    if not (settings_row and settings_row.credits_open):
+        raise credits_closed()
+
+
+def clean_kind(value, *, default=MEMBERSHIP):
+    """
+    A request's optional ``kind``: missing or blank → ``default``;
+    "membership" or "credits" → itself; anything else → 400 ``invalid``.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    if isinstance(value, str) and value.strip().lower() in KINDS:
+        return value.strip().lower()
+    raise BillingError("invalid", INVALID_KIND_MESSAGE)
 
 
 def paying_user(actor):
@@ -203,25 +238,35 @@ def account_name(account) -> str:
 # Reads
 # ---------------------------------------------------------------------
 
-def current_subscription(account, now=None):
-    """The newest subscription that gives its plan now (``access_q``)."""
+def current_subscription(account, now=None, kind=MEMBERSHIP):
+    """
+    The newest subscription of this ``kind`` (``Plan.kind``) that gives its
+    plan now (``access_q``). Membership by default: that is the one that
+    decides the account's plan.
+    """
     return (
         Subscription.objects
-        .filter(Subscription.access_q(now), **account_fields(account))
+        .filter(
+            Subscription.access_q(now),
+            plan__kind=kind,
+            **account_fields(account),
+        )
         .select_related("plan", "price")
         .order_by("-created_at", "-id")
         .first()
     )
 
 
-def scheduled_subscription(account, now=None):
-    """One that is authorised and starts later: a switch or a resume."""
+def scheduled_subscription(account, now=None, kind=MEMBERSHIP):
+    """One of this ``kind`` that is authorised and starts later: a switch or
+    a resume."""
     now = now or timezone.now()
     return (
         Subscription.objects
         .filter(
             status__in=ACCESS_STATUSES,
             starts_at__gt=now,
+            plan__kind=kind,
             **account_fields(account),
         )
         .select_related("plan")
@@ -381,22 +426,40 @@ def _description(plan, interval) -> str:
 # Checkout and confirm
 # ---------------------------------------------------------------------
 
-def start_checkout(actor, plan_key, interval):
-    """``{subscription_id, checkout}`` for a new subscription."""
+def start_checkout(actor, plan_key, interval, kind=None):
+    """
+    ``{subscription_id, checkout}`` for a new subscription.
+
+    The PLAN's kind decides which subscriptions the refusals look at: a
+    membership checkout never minds a live credits subscription, nor the
+    other way round. ``kind``, when the request named one, must match it. A
+    credits plan also needs ``credits_open`` and is sold monthly only.
+    """
     _require_open()
     _require_manage(actor)
     account = account_for_actor(actor)
 
     plan = Plan.objects.filter(key=str(plan_key or "").strip()).first()
-    if plan is None or not plan.is_public or plan.is_default:
+    if (
+        plan is None
+        or not plan.is_public
+        or plan.is_default
+        or (kind is not None and plan.kind != kind)
+    ):
         raise BillingError("invalid_plan", INVALID_PLAN_MESSAGE)
     if plan.audience != account.kind:
         raise BillingError("wrong_audience", _wrong_audience_message(plan))
+    if plan.kind == CREDITS:
+        require_credits_open()
+        if interval != "month":
+            raise BillingError(
+                "invalid_interval", f"{plan.name} is sold monthly."
+            )
     price = _active_price(plan, interval)
 
     with transaction.atomic():
         _lock(account, actor)
-        current = current_subscription(account)
+        current = current_subscription(account, kind=plan.kind)
         if current is not None:
             if current.plan_id == plan.id and current.interval == price.interval:
                 raise BillingError(
@@ -409,6 +472,16 @@ def start_checkout(actor, plan_key, interval):
                     "use_resume",
                     f"{current.plan.name} is cancelled but still on. Resume "
                     f"it from Billing.",
+                    409,
+                )
+            if plan.kind == CREDITS:
+                # Credits plans have no switch (switch is membership only),
+                # so another credits plan waits for this one to end.
+                raise BillingError(
+                    "already_subscribed",
+                    f"You already get monthly credits with "
+                    f"{current.plan.name}. Cancel it from Billing first; you "
+                    f"can choose another once it ends.",
                     409,
                 )
             raise BillingError(
@@ -473,7 +546,7 @@ def confirm_checkout(actor, subscription_id, payment_id, signature):
         row = apply_state(row, remote, source="confirm")
 
     finish_switch(row)
-    return billing_summary(account, actor)
+    return billing_summary(account, actor, kind=row.plan.kind)
 
 
 def finish_switch(row):
@@ -482,8 +555,13 @@ def finish_switch(row):
     the end of its period, so the two never both charge. A resume's old one is
     already cancelled, so this does nothing for it. Safe to call again: a
     failure is logged and the reconcile job tries again.
+
+    Membership only: a credits subscription has no switch, and the one a
+    credits resume replaces is already cancelled.
     """
     if not row.replaces_id or row.status not in SWITCHABLE_STATUSES:
+        return
+    if row.plan.kind != MEMBERSHIP:
         return
     old = Subscription.objects.filter(pk=row.replaces_id).first()
     if (
@@ -565,6 +643,7 @@ def apply_state(subscription, remote, *, source, mark_cancel=False,
         )
         before_status = row.status
         before_flagged = _is_flagged(row)
+        before_access = row.gives_access(now)
         status = remote.status
 
         # A status we don't know, or a terminal one asked to move: nothing but
@@ -655,7 +734,27 @@ def apply_state(subscription, remote, *, source, mark_cancel=False,
             )
         if emails and notify:
             _send_after_commit(row.pk, emails)
+
+        # A MEMBERSHIP that starts giving access may bring Pro's monthly
+        # credits: grant them now rather than at the next hourly run, so a
+        # new Pro member sees them at once. The task holds every rule (credits
+        # open, eligible, due) and is a no-op otherwise. Never for a credits
+        # subscription: its credits come with each payment (record_payment).
+        if (
+            not before_access
+            and row.gives_access(now)
+            and row.plan.kind == MEMBERSHIP
+        ):
+            _grant_monthly_credits_after_commit(row)
     return row
+
+
+def _grant_monthly_credits_after_commit(row):
+    from apps.credits.tasks import grant_for_account
+    from utils.background_jobs import enqueue
+
+    kind, account_id = row.account_key
+    enqueue(grant_for_account, args=(kind, str(account_id)))
 
 
 def _send_after_commit(subscription_id, emails):
@@ -770,6 +869,9 @@ def record_payment(subscription, provider_payment):
             payment.description = _description(fresh.plan, fresh.interval)
         payment.save()
 
+        if first_capture and fresh.plan.kind == CREDITS:
+            _add_autopay_lot(fresh, payment)
+
         if first_capture:
             payment_id = payment.pk
             logger.info(
@@ -794,15 +896,50 @@ def record_payment(subscription, provider_payment):
     return payment
 
 
+def _add_autopay_lot(subscription, payment):
+    """
+    One paid month of a credits plan: ``plan.monthly_credits`` credits,
+    lasting 12 months. ONCE PER PAYMENT: ``CreditLot.payment`` is unique and
+    ``add_lot`` hands back the lot a payment already has, so a redelivered
+    webhook, a reconcile and a confirm that all see this capture add one lot
+    between them. Given whether or not ``credits_open`` is on now: the money
+    was taken. (The mandate's small authorisation charge never gets here:
+    ``record_payment`` skips a payment whose amount isn't the plan's.)
+    """
+    from apps.credits.models import CreditLot
+    from apps.credits.services import credit_service
+
+    credits = subscription.plan.monthly_credits or 0
+    if credits < 1:
+        logger.error(
+            "[BILLING] credits plan without monthly_credits, no lot | "
+            "subscription=%s plan=%s",
+            subscription.pk, subscription.plan.key,
+        )
+        return
+    kind, account_id = subscription.account_key
+    from apps.billing.entitlements import Account
+
+    credit_service.add_lot(
+        Account(kind=kind, id=account_id),
+        source=CreditLot.Source.AUTOPAY,
+        credits=credits,
+        expires_at=credit_service.purchased_expiry(),
+        reason=f"Autopay · {credits:,} credits",
+        payment=payment,
+        subscription=subscription,
+    )
+
+
 # ---------------------------------------------------------------------
 # Cancel, switch, resume
 # ---------------------------------------------------------------------
 
-def cancel(actor):
+def cancel(actor, kind=MEMBERSHIP):
     """
-    Cancel at the end of the paid period. A switch or resume waiting to start
-    is cancelled too (now: it hasn't started), so nothing charges again. A
-    repeat changes nothing.
+    Cancel this ``kind``'s subscription at the end of the paid period. A
+    switch or resume waiting to start is cancelled too (now: it hasn't
+    started), so nothing charges again. A repeat changes nothing.
     """
     _require_manage(actor)
     account = account_for_actor(actor)
@@ -810,12 +947,12 @@ def cancel(actor):
     with transaction.atomic():
         _lock(account, actor)
         now = timezone.now()
-        current = current_subscription(account, now)
+        current = current_subscription(account, now, kind=kind)
         if current is None or current.status not in CANCELLABLE_STATUSES:
             raise BillingError("nothing_to_cancel", NOTHING_TO_CANCEL_MESSAGE, 409)
-        scheduled = scheduled_subscription(account, now)
+        scheduled = scheduled_subscription(account, now, kind=kind)
         if current.cancel_at_period_end and scheduled is None:
-            return billing_summary(account, actor)
+            return billing_summary(account, actor, kind=kind)
 
         try:
             if scheduled is not None and scheduled.provider_subscription_id:
@@ -839,16 +976,21 @@ def cancel(actor):
                 else exc.message
             )
 
-    return billing_summary(account, actor)
+    return billing_summary(account, actor, kind=kind)
 
 
-def switch(actor, interval):
+def switch(actor, interval, kind=MEMBERSHIP):
     """
     Monthly ↔ yearly: a NEW subscription at the other interval's price that
     starts when the current period ends. The current one is cancelled at
     period end only once the new one is authorised (``confirm_checkout``).
+
+    Membership only: a credits plan is sold monthly, so there is nothing to
+    switch to.
     """
     _require_manage(actor)
+    if kind != MEMBERSHIP:
+        raise BillingError("nothing_to_switch", NOTHING_TO_SWITCH_MESSAGE, 409)
     if interval not in INTERVALS:
         raise BillingError("invalid_interval", INVALID_INTERVAL_MESSAGE)
     account = account_for_actor(actor)
@@ -886,10 +1028,10 @@ def switch(actor, interval):
         )
 
 
-def resume(actor):
+def resume(actor, kind=MEMBERSHIP):
     """
-    Undo a cancel: a NEW subscription at the same price that starts when the
-    current (cancelled) period ends.
+    Undo a cancel of this ``kind``: a NEW subscription at the same price that
+    starts when the current (cancelled) period ends.
     """
     _require_manage(actor)
     account = account_for_actor(actor)
@@ -897,12 +1039,12 @@ def resume(actor):
     with transaction.atomic():
         _lock(account, actor)
         now = timezone.now()
-        current = current_subscription(account, now)
+        current = current_subscription(account, now, kind=kind)
         starts_at = current.current_period_end if current else None
         if (
             current is None
             or not _is_flagged(current)
-            or scheduled_subscription(account, now) is not None
+            or scheduled_subscription(account, now, kind=kind) is not None
             or starts_at is None
             or starts_at <= now
         ):
@@ -947,10 +1089,49 @@ def _latest_method_detail(account, subscription):
     return latest.method_detail if latest else ""
 
 
-def billing_summary(account, actor=None) -> dict:
+def subscription_block(account, current):
+    """The summary's ``subscription``: the current one, or None. Shared with
+    the credits wallet (GET /billing/credits)."""
+    if current is None:
+        return None
+    return {
+        "id": str(current.pk),
+        "plan_key": current.plan.key,
+        "plan_name": current.plan.name,
+        "interval": current.interval,
+        "amount": current.amount,
+        "currency": current.currency,
+        "status": current.status,
+        "in_grace": current.status == S.PENDING,
+        "current_period_end": current.current_period_end,
+        "next_charge_at": current.next_charge_at,
+        "cancel_at_period_end": _is_flagged(current),
+        "method_detail": _latest_method_detail(account, current),
+    }
+
+
+def scheduled_block(scheduled):
+    """The summary's ``scheduled``: a switch or resume waiting, or None."""
+    if scheduled is None:
+        return None
+    return {
+        "id": str(scheduled.pk),
+        "interval": scheduled.interval,
+        "amount": scheduled.amount,
+        "starts_at": scheduled.starts_at,
+        "status": scheduled.status,
+    }
+
+
+def billing_summary(account, actor=None, kind=MEMBERSHIP) -> dict:
     """
     What the Billing page shows, read fresh from Postgres (it is shown right
     after a write, before any cache could have caught up).
+
+    ``kind`` picks the subscription and scheduled blocks (``Plan.kind``).
+    ``plan`` is always the account's plan (a membership). ``prices`` are the
+    membership plan's for "membership", and the current credits plan's for
+    "credits" (both null when there is none).
     """
     now = timezone.now()
     reader = Reader(
@@ -958,39 +1139,18 @@ def billing_summary(account, actor=None) -> dict:
     )
     plan = reader.plan_info()
     plan_snapshot, _ = reader.plan()
-    current = current_subscription(account, now)
-    scheduled = scheduled_subscription(account, now)
-
-    subscription = None
-    if current is not None:
-        subscription = {
-            "id": str(current.pk),
-            "plan_key": current.plan.key,
-            "plan_name": current.plan.name,
-            "interval": current.interval,
-            "amount": current.amount,
-            "currency": current.currency,
-            "status": current.status,
-            "in_grace": current.status == S.PENDING,
-            "current_period_end": current.current_period_end,
-            "next_charge_at": current.next_charge_at,
-            "cancel_at_period_end": _is_flagged(current),
-            "method_detail": _latest_method_detail(account, current),
-        }
+    current = current_subscription(account, now, kind=kind)
+    scheduled = scheduled_subscription(account, now, kind=kind)
+    if kind != MEMBERSHIP:
+        plan_snapshot = (
+            reader.catalog.plan_by_id(str(current.plan_id)) if current else None
+        )
 
     return {
+        "kind": kind,
         "plan": {"key": plan.key, "name": plan.name, "tier": plan.tier},
-        "subscription": subscription,
-        "scheduled": (
-            {
-                "id": str(scheduled.pk),
-                "interval": scheduled.interval,
-                "amount": scheduled.amount,
-                "starts_at": scheduled.starts_at,
-                "status": scheduled.status,
-            }
-            if scheduled is not None else None
-        ),
+        "subscription": subscription_block(account, current),
+        "scheduled": scheduled_block(scheduled),
         "can_manage": can_manage(actor) if actor is not None else False,
         "subscriptions_open": reader.catalog.subscriptions_open,
         "prices": {

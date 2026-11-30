@@ -21,6 +21,10 @@ source of truth for the plan it pays for), ``Payment`` (a receipt),
 ``ReceiptCounter``, and the two provider logs ``ProviderPlan`` and
 ``ProviderEvent``. Their money columns are never edited by hand: the admin shows
 them read-only, and only ``apps/billing/payments`` and its services write them.
+
+CREDITS (Phase 4A) add a second kind of plan (``Plan.kind``): autopay boost
+credits ride on the same Subscription machinery, and never give a plan, a
+feature or the badge. The wallet itself is ``apps/credits``.
 """
 
 import re
@@ -32,7 +36,16 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.billing.catalog import FREE, LIMIT, ORGANIZATION, PERSON, PRO, SWITCH
+from apps.billing.catalog import (
+    CREDITS,
+    FREE,
+    LIMIT,
+    MEMBERSHIP,
+    ORGANIZATION,
+    PERSON,
+    PRO,
+    SWITCH,
+)
 from apps.billing.catalog import FeatureKey
 from apps.organization.models import Organization
 from shared.models import BaseUUIDModel
@@ -202,6 +215,25 @@ class Feature(CleanOnSave, BaseUUIDModel):
         return f"{self.name} ({self.key})"
 
 
+CREDITS_PLAN_DEFAULT_MESSAGE = (
+    "A credits plan can't be the default plan: every account has the default."
+)
+CREDITS_PLAN_FEATURES_MESSAGE = (
+    "A credits plan includes no features: it only brings credits. Remove its "
+    "feature values first."
+)
+CREDITS_PLAN_MONTHLY_MESSAGE = "A credits plan is only sold monthly."
+CREDITS_PLAN_AMOUNT_MESSAGE = (
+    "A credits plan needs the number of credits each paid month brings (1 or "
+    "more)."
+)
+MEMBERSHIP_PLAN_CREDITS_MESSAGE = (
+    "Leave monthly credits empty on a membership plan: Pro's monthly credits "
+    "are its feature value, person.monthly_credits / org.monthly_credits."
+)
+KIND_FIXED_MESSAGE = "A plan's kind can't change once the plan exists."
+
+
 class Plan(CleanOnSave, BaseUUIDModel):
     """One plan of one audience. Its values are its PlanFeature rows."""
 
@@ -209,6 +241,33 @@ class Plan(CleanOnSave, BaseUUIDModel):
         FREE = FREE, "Free"
         PRO = PRO, "Pro"
 
+    class Kind(models.TextChoices):
+        MEMBERSHIP = MEMBERSHIP, "Membership (Free / Pro)"
+        CREDITS = CREDITS, "Credits (monthly autopay)"
+
+    # THE RULE: A CREDITS PLAN NEVER GIVES A PLAN, A FEATURE OR THE BADGE.
+    # It is a Plan only so autopay credits reuse Phase 2's subscription
+    # machinery (checkout, apply_state, webhooks, reconcile, receipts). Every
+    # read that decides what an account HAS is scoped to kind "membership":
+    #   * entitlements.Reader._subscribed_plan / _active_grant_plan (the plan),
+    #     and Reader.upgrade_for (what to sell);
+    #   * catalog_selectors: each cached subscription row carries "kind", and
+    #     CatalogSnapshot.default_plan / build_public_plans skip credits plans;
+    #   * badge_service._candidate_ids;
+    #   * subscription_service.current_subscription / scheduled_subscription
+    #     (a ``kind`` argument, membership by default);
+    #   * grant_service.ensure_plan_features (a credits plan has no values).
+    # PlanFeature.clean and PlanGrant.clean refuse a credits plan outright.
+    kind = models.CharField(
+        max_length=12,
+        choices=Kind.choices,
+        default=MEMBERSHIP,
+        help_text=(
+            "Membership: Free / Pro, what the features come from. Credits: a "
+            "monthly autopay that only brings boost credits and never gives a "
+            "feature or the Pro badge. Can't change once the plan exists."
+        ),
+    )
     key = models.CharField(
         max_length=40,
         unique=True,
@@ -250,6 +309,14 @@ class Plan(CleanOnSave, BaseUUIDModel):
         default=0,
         help_text="Order on the pricing page, lowest first.",
     )
+    monthly_credits = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text=(
+            "Credits plans only: the credits each paid month brings, e.g. "
+            "300. Empty on a membership plan."
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -265,7 +332,37 @@ class Plan(CleanOnSave, BaseUUIDModel):
             ),
         ]
 
+    @property
+    def is_credits(self):
+        return self.kind == self.Kind.CREDITS
+
     def clean(self):
+        problems = []
+        stored_kind = None
+        if not self._state.adding:
+            stored_kind = (
+                Plan.objects.filter(pk=self.pk)
+                .values_list("kind", flat=True).first()
+            )
+        if stored_kind is not None and stored_kind != self.kind:
+            # Its subscriptions, grants and values were made for that kind.
+            problems.append(KIND_FIXED_MESSAGE)
+
+        if self.is_credits:
+            if self.is_default:
+                problems.append(CREDITS_PLAN_DEFAULT_MESSAGE)
+            if not self.monthly_credits or self.monthly_credits < 1:
+                problems.append(CREDITS_PLAN_AMOUNT_MESSAGE)
+            if not self._state.adding:
+                if self.plan_features.exists():
+                    problems.append(CREDITS_PLAN_FEATURES_MESSAGE)
+                if self.prices.exclude(
+                    interval=PlanPrice.Interval.MONTH
+                ).exists():
+                    problems.append(CREDITS_PLAN_MONTHLY_MESSAGE)
+        elif self.monthly_credits is not None:
+            problems.append(MEMBERSHIP_PLAN_CREDITS_MESSAGE)
+
         # The constraint below it says the same, but the admin shows the
         # audience read-only, and Django skips a constraint on a field its
         # form does not have.
@@ -275,7 +372,10 @@ class Plan(CleanOnSave, BaseUUIDModel):
             .exclude(pk=self.pk)
             .exists()
         ):
-            raise ValidationError(ONE_DEFAULT_MESSAGE)
+            problems.append(ONE_DEFAULT_MESSAGE)
+
+        if problems:
+            raise ValidationError(problems)
 
     def __str__(self):
         return f"{self.name} ({self.key})"
@@ -327,6 +427,9 @@ class PlanFeature(CleanOnSave, BaseUUIDModel):
         ]
 
     def clean(self):
+        if self.plan_id and self.plan.kind == CREDITS:
+            # Plan.kind: a credits plan never gives a feature.
+            raise ValidationError(CREDITS_PLAN_FEATURES_MESSAGE)
         if self.plan_id and self.feature_id:
             if self.feature.audience != self.plan.audience:
                 raise ValidationError(
@@ -398,6 +501,12 @@ class PlanPrice(CleanOnSave, BaseUUIDModel):
         self.currency = (self.currency or "").strip().upper()
         if not re.fullmatch(r"[A-Z]{3}", self.currency):
             raise ValidationError("The currency is three letters, e.g. INR.")
+        if (
+            self.plan_id
+            and self.plan.kind == CREDITS
+            and self.interval != self.Interval.MONTH
+        ):
+            raise ValidationError(CREDITS_PLAN_MONTHLY_MESSAGE)
 
     def __str__(self):
         return f"{self.currency} {self.amount / 100:.2f} / {self.interval}"
@@ -405,7 +514,8 @@ class PlanPrice(CleanOnSave, BaseUUIDModel):
 
 class BillingSettings(CleanOnSave, models.Model):
     """
-    The three launch switches. One row, pk 1 (``get_solo``).
+    The launch switches: three for plans, two for credits and boosts. One
+    row, pk 1 (``get_solo``).
 
     Not a BaseUUIDModel: the fixed pk is what makes a second row impossible
     (and the check constraint is what makes that true in SQL).
@@ -435,6 +545,23 @@ class BillingSettings(CleanOnSave, models.Model):
             "Off: nobody can buy a plan. On: checkout is open. (Payments "
             "arrive in Phase 2; until then this only changes what the pricing "
             "page says.)"
+        ),
+    )
+    credits_open = models.BooleanField(
+        default=False,
+        help_text=(
+            "Off: nobody sees or gets credits. On: credit packs and monthly "
+            "credit plans can be bought, Pro's monthly credits are given, and "
+            "the wallet is shown. Turn it on together with boosts_open, once "
+            "boosts are built (Phase 4B)."
+        ),
+    )
+    boosts_open = models.BooleanField(
+        default=False,
+        help_text=(
+            "Off: credits can't be spent on boosts yet. On: boosts can be "
+            "bought with credits (Phase 4B). Turn it on together with "
+            "credits_open."
         ),
     )
     updated_at = models.DateTimeField(auto_now=True)
@@ -597,6 +724,13 @@ class PlanGrant(AccountRow):
 
     def clean(self):
         super().clean()
+        if self.plan_id and self.plan.kind == CREDITS:
+            # A grant gives a membership. Credits are given from the credits
+            # admin ("Give credits"), as a lot of their own.
+            raise ValidationError(
+                f'"{self.plan.name}" is a credits plan. A grant gives a '
+                f"membership plan; give credits from Credits → Give credits."
+            )
         if self.plan_id and self.plan.audience != self.audience:
             raise ValidationError(
                 f'"{self.plan.name}" is a plan for '
@@ -1070,6 +1204,11 @@ class Subscription(CleanOnSave, BaseUUIDModel):
     def account_key(self):
         """``(kind, id)``, the shape the caches and the badge use."""
         return _account_key(self)
+
+    @property
+    def is_credits(self):
+        """Autopay credits (``Plan.kind``): never gives a plan or a feature."""
+        return self.plan.kind == CREDITS
 
     def clean(self):
         _one_account(self)

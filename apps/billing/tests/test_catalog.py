@@ -47,8 +47,11 @@ class SeedTests(TestCase):
             set(Feature.objects.values_list("key", flat=True)),
             set(FeatureKey.values),
         )
+        # The membership plans: the catalog's own. The credits plans (Plan.kind)
+        # are seeded by credits 0002 and tested there.
+        memberships = Plan.objects.filter(kind="membership")
         self.assertEqual(
-            list(Plan.objects.order_by("key").values_list("key", "name", "tier", "is_default")),
+            list(memberships.order_by("key").values_list("key", "name", "tier", "is_default")),
             [
                 ("club_free", "Free", "free", True),
                 ("club_pro", "Club Pro", "pro", False),
@@ -58,16 +61,16 @@ class SeedTests(TestCase):
         )
         self.assertTrue(all(Plan.objects.values_list("is_public", flat=True)))
         # Every plan × every feature of its audience.
-        for plan in Plan.objects.all():
+        for plan in memberships:
             self.assertEqual(
                 plan.plan_features.count(),
                 Feature.objects.filter(audience=plan.audience).count(),
                 plan.key,
             )
         prices = set(
-            PlanPrice.objects.filter(is_active=True).values_list(
-                "plan__key", "currency", "interval", "amount"
-            )
+            PlanPrice.objects.filter(
+                is_active=True, plan__kind="membership"
+            ).values_list("plan__key", "currency", "interval", "amount")
         )
         self.assertEqual(prices, {
             ("player_pro", "INR", "month", 9900),
@@ -82,6 +85,8 @@ class SeedTests(TestCase):
         self.assertFalse(solo.plans_live)
         self.assertFalse(solo.pricing_visible)
         self.assertFalse(solo.subscriptions_open)
+        self.assertFalse(solo.credits_open)
+        self.assertFalse(solo.boosts_open)
 
     def test_seeded_rows_pass_their_own_rules(self):
         for model in (Feature, Plan, PlanFeature, PlanPrice, BillingSettings):

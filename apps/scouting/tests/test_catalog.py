@@ -48,8 +48,9 @@ class WatchlistFeatureTests(PlansMixin, APITestCase):
         available = dict(Feature.objects.values_list("key", "is_available"))
         for key in LAUNCHED:
             self.assertTrue(available[str(key)], key)
-        self.assertFalse(available[str(K.PERSON_MONTHLY_CREDITS)])
-        self.assertFalse(available[str(K.ORG_MONTHLY_CREDITS)])
+        # Monthly credits left "Soon" with boosts (billing 0010, Phase 4B).
+        self.assertTrue(available[str(K.PERSON_MONTHLY_CREDITS)])
+        self.assertTrue(available[str(K.ORG_MONTHLY_CREDITS)])
 
 
 class Migration0006Tests(PlansMixin, APITestCase):

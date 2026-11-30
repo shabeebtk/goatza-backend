@@ -21,6 +21,11 @@ point at the person:
      (``account_deletion_service``) already guarantees the club still has an
      owner to start Pro again.
 
+BOTH KINDS (``Plan.kind``). A membership and a credits subscription are
+handled alike: a person's own credits autopay is cancelled now, and a club's
+they paid for runs to its period end, its billing recipients told once per
+kind with the same extra line.
+
 CALLED FROM TWO PLACES:
 
   * ``confirm_account_deletion`` enqueues ``billing.end_for_deleted_account``
@@ -143,23 +148,27 @@ def _end_club(user_id, counts, now):
         Subscription.objects
         .filter(started_by_id=user_id, organization__isnull=False)
         .exclude(status__in=TERMINAL_STATUSES)
-        .select_related("organization")
+        .select_related("organization", "plan")
         .order_by("created_at", "id")
     )
 
-    # Which clubs had something of ours changed, so each hears once.
+    # Which clubs had something of ours changed, per kind, so each club hears
+    # once about its membership and once about its credits autopay.
     touched = {}
     for row in rows:
         changed = _guard(
             row, counts, lambda r=row: _end_club_row(r, counts, now)
         )
         if changed:
-            touched.setdefault(row.organization_id, row.organization)
+            touched.setdefault(
+                (row.organization_id, row.plan.kind),
+                (row.organization, row.plan.kind),
+            )
 
-    for organization in touched.values():
+    for organization, kind in touched.values():
         _guard(
             organization, counts,
-            lambda o=organization: _tell_club(o, counts),
+            lambda o=organization, k=kind: _tell_club(o, k, counts),
         )
 
 
@@ -214,15 +223,17 @@ def _end_at_period_end(row, counts):
     return True
 
 
-def _tell_club(organization, counts):
+def _tell_club(organization, kind, counts):
     """
-    The usual "cancelled" email, with the line that says why, once Pro is
-    really set to end for the club: its current plan ends at the period end
-    and nothing carries on after it. A club that still has a plan carrying on
-    (another owner's) hears nothing.
+    The usual "cancelled" email, with the line that says why, once this
+    ``kind``'s subscription is really set to end for the club: it ends at the
+    period end and nothing carries on after it. A club that still has one
+    carrying on (another owner's) hears nothing.
     """
     now = timezone.now()
-    current = current_subscription(account_for_org(organization), now)
+    current = current_subscription(
+        account_for_org(organization), now, kind=kind
+    )
     if (
         current is None
         or not _is_flagged(current)

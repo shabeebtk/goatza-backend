@@ -100,6 +100,15 @@ def _text(data, key):
     return value.strip() if isinstance(value, str) else ""
 
 
+def _kind(data, default=subscriptions.MEMBERSHIP):
+    """
+    The optional ``kind`` (``Plan.kind``): "membership" or "credits", else 400
+    ``invalid``. Missing → ``default``.
+    """
+    value = data.get("kind") if hasattr(data, "get") else None
+    return subscriptions.clean_kind(value, default=default)
+
+
 def _require_payments_reader(actor):
     """A person reads their own payments; a club's need billing.manage."""
     if not subscriptions.can_manage(actor):
@@ -111,7 +120,10 @@ def _require_payments_reader(actor):
 
 
 class CheckoutAPIView(BillingBaseView):
-    """POST /billing/checkout {plan_key, interval} → 201 {subscription_id, checkout}"""
+    """
+    POST /billing/checkout {plan_key, interval, kind?} → 201 {subscription_id,
+    checkout}. The plan's own kind decides; a ``kind`` sent must match it.
+    """
 
     throttle_classes = [CheckoutThrottle]
 
@@ -120,14 +132,20 @@ class CheckoutAPIView(BillingBaseView):
             request.actor,
             _text(request.data, "plan_key"),
             _text(request.data, "interval"),
+            kind=_kind(request.data, default=None),
         )
         return response_data(success=True, data=result, status_code=201)
 
 
 class CheckoutConfirmAPIView(BillingBaseView):
-    """POST /billing/checkout/confirm {subscription_id, payment_id, signature}"""
+    """
+    POST /billing/checkout/confirm {subscription_id, payment_id, signature,
+    kind?}. The row is found by OUR id, whatever its kind; a ``kind`` sent is
+    only checked for being one.
+    """
 
     def post(self, request):
+        _kind(request.data)
         result = subscriptions.confirm_checkout(
             request.actor,
             _text(request.data, "subscription_id"),
@@ -138,44 +156,53 @@ class CheckoutConfirmAPIView(BillingBaseView):
 
 
 class SubscriptionAPIView(BillingBaseView):
-    """GET /billing/subscription — any member of the org may read it."""
+    """GET /billing/subscription?kind= — any member of the org may read it."""
 
     def get(self, request):
         account = account_for_actor(request.actor)
         return response_data(
             success=True,
-            data=subscriptions.billing_summary(account, request.actor),
+            data=subscriptions.billing_summary(
+                account, request.actor, kind=_kind(request.query_params)
+            ),
         )
 
 
 class SubscriptionCancelAPIView(BillingBaseView):
-    """POST /billing/subscription/cancel → 200 billing summary"""
+    """POST /billing/subscription/cancel {kind?} → 200 billing summary"""
 
     def post(self, request):
         return response_data(
-            success=True, data=subscriptions.cancel(request.actor)
+            success=True,
+            data=subscriptions.cancel(request.actor, kind=_kind(request.data)),
         )
 
 
 class SubscriptionSwitchAPIView(BillingBaseView):
-    """POST /billing/subscription/switch {interval} → 201 {subscription_id, checkout}"""
+    """
+    POST /billing/subscription/switch {interval, kind?} → 201
+    {subscription_id, checkout}. Membership only: credits → 409
+    nothing_to_switch.
+    """
 
     throttle_classes = [CheckoutThrottle]
 
     def post(self, request):
         result = subscriptions.switch(
-            request.actor, _text(request.data, "interval")
+            request.actor,
+            _text(request.data, "interval"),
+            kind=_kind(request.data),
         )
         return response_data(success=True, data=result, status_code=201)
 
 
 class SubscriptionResumeAPIView(BillingBaseView):
-    """POST /billing/subscription/resume → 201 {subscription_id, checkout}"""
+    """POST /billing/subscription/resume {kind?} → 201 {subscription_id, checkout}"""
 
     throttle_classes = [CheckoutThrottle]
 
     def post(self, request):
-        result = subscriptions.resume(request.actor)
+        result = subscriptions.resume(request.actor, kind=_kind(request.data))
         return response_data(success=True, data=result, status_code=201)
 
 

@@ -37,6 +37,7 @@ class SummaryTests(PaymentRowsMixin, PaymentsTestBase):
         response = self.person(self.p1, "get", "subscription")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["data"], {
+            "kind": "membership",
             "plan": {"key": "player_free", "name": "Free", "tier": "free"},
             "subscription": None,
             "scheduled": None,

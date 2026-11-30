@@ -262,9 +262,10 @@ class Phase3ALaunchTests(PlansMixin, APITestCase):
         available = self.availability()
         for key in LAUNCHED:
             self.assertTrue(available[str(key)], key)
-        # Still "Soon" after Phase 3B launched the rest.
-        self.assertFalse(available[str(FeatureKey.PERSON_MONTHLY_CREDITS)])
-        self.assertFalse(available[str(FeatureKey.ORG_MONTHLY_CREDITS)])
+        # Monthly credits left "Soon" with boosts (billing 0010, Phase 4B):
+        # nothing in the catalog is "Soon" any more.
+        self.assertTrue(available[str(FeatureKey.PERSON_MONTHLY_CREDITS)])
+        self.assertTrue(available[str(FeatureKey.ORG_MONTHLY_CREDITS)])
 
     def test_the_migration_reverses_to_soon_and_ignores_missing_rows(self):
         from importlib import import_module

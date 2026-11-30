@@ -9,7 +9,13 @@ Webhooks arrive twice and out of order, so none of them is trusted for state:
     THAT state is applied (``subscription_service.apply_state``), so a
     ``charged`` that overtakes its ``activated`` ends in the right place;
   * the payment a payload carries is recorded (``record_payment``), which is
-    idempotent by the provider's payment id.
+    idempotent by the provider's payment id;
+  * a credit pack's ORDER (``order.paid``, ``payment.captured``, and a
+    ``payment.failed`` on an order) FETCHES the payment — the event's, or the
+    order's captured one — and hands it to
+    ``apps.credits.services.purchase_service.complete_purchase``, the one path
+    that makes a purchase paid (idempotent, so a confirm and a webhook give
+    one lot between them). An order we don't know is stored and answered 200.
 
 A subscription made outside the app, or an event type we don't act on, is
 stored and marked processed: 200, nothing to retry. An unexpected exception is
@@ -58,6 +64,56 @@ def _find_subscription(provider, provider_subscription_id):
     )
 
 
+# Events that may be about a credit pack's order.
+ORDER_EVENTS = ("order.paid", "payment.captured", "payment.failed")
+
+
+def _find_purchase(provider, provider_order_id):
+    from apps.credits.models import CreditPurchase
+
+    if not provider_order_id:
+        return None
+    return (
+        CreditPurchase.objects
+        .filter(
+            provider=provider.name,
+            account_label=provider.account,
+            provider_order_id=provider_order_id,
+        )
+        .first()
+    )
+
+
+def _complete_purchase(provider, purchase, event):
+    """Fetch the payment (the event's, or the order's captured one) and
+    complete the purchase with it."""
+    from apps.credits.services.purchase_service import (
+        captured_payment_of_order,
+        complete_purchase,
+    )
+
+    if event.payment is not None:
+        payment = provider.fetch_payment(event.payment.id)
+    else:
+        payment = captured_payment_of_order(provider, purchase.provider_order_id)
+        if payment is None:
+            return "no_payment"
+    complete_purchase(purchase, payment, source=f"webhook:{event.type}")
+    return "applied"
+
+
+def _lock_account_of(row):
+    """
+    The subscription's account row, FIRST: a credits subscription's payment
+    adds a lot under that lock (``credit_service``), and every other writer
+    (checkout, cancel) takes the account before the subscription. The same
+    order everywhere is what keeps two of them from deadlocking.
+    """
+    from apps.credits.services import credit_service
+
+    credit_service.lock_account(credit_service.account_of(row))
+
+
 def _apply(provider, event):
     """What one verified event does. Runs inside the event's transaction."""
     kind = event.type
@@ -66,12 +122,26 @@ def _apply(provider, event):
         row = _find_subscription(provider, event.subscription.id)
         if row is None:
             return "unknown_subscription"
+        _lock_account_of(row)
         remote = provider.fetch_subscription(row.provider_subscription_id)
         row = apply_state(row, remote, source=f"webhook:{kind}")
         finish_switch(row)
         if event.payment is not None:
             record_payment(row, event.payment)
         return "applied"
+
+    payment = event.payment
+    order_id = (event.order.id if event.order is not None else None) or (
+        payment.order_id if payment is not None else None
+    )
+    is_subscription_payment = payment is not None and bool(payment.subscription_id)
+    if kind in ORDER_EVENTS and order_id and not is_subscription_payment:
+        purchase = _find_purchase(provider, order_id)
+        if purchase is not None:
+            return _complete_purchase(provider, purchase, event)
+        if kind != "payment.failed":
+            # Not ours (or a subscription invoice's order): stored, 200.
+            return "unknown_order"
 
     if kind == "payment.failed" and event.payment is not None:
         row = _find_subscription(provider, event.payment.subscription_id)

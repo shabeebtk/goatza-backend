@@ -137,6 +137,73 @@ def trial_match_copy(data, club_name) -> tuple:
     return title, body
 
 
+def promoted_trial_copy(data, club_name) -> tuple:
+    """(title, body) for a promoted_trial: a boosted trial's one push. The
+    word "Promoted" is ALWAYS in it (Plans rule 6: paid reach is labelled)."""
+    recruitment_title = data.get("recruitment_title", "") or "a trial"
+    line = data.get("reasons_line", "")
+    title = f"Trial near you — {recruitment_title}"
+    body = f"{club_name} · Promoted · {line}" if line else f"{club_name} · Promoted"
+    return title, body
+
+
+def _plural(count, one, many) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def boost_ended_copy(data) -> tuple:
+    """(title, body) for a boost_ended, from `data` alone."""
+    title = data.get("title", "") or "Your boost"
+    reach = int(data.get("reach") or 0)
+    taps = int(data.get("taps") or 0)
+    return (
+        "Your boost has ended",
+        f"{title} · {_plural(reach, 'person', 'people')} reached · "
+        f"{_plural(taps, 'tap', 'taps')}",
+    )
+
+
+BOOST_STOPPED_TITLE = "Your boost was stopped"
+
+
+def boost_stopped_copy(data) -> tuple:
+    """(title, body) for a boost_stopped, from `data` alone.
+
+    The body names the boost first, "{title} · {reason} {n} credits are back
+    in your wallet.", so a club with three boosts can tell which one. The
+    credits sentence is left out when nothing came back. The body is held to
+    the push length the other pushes use (``REMOVED_PUSH_BODY_MAX``): a long
+    title is cut with "…", never the sentences. A row written without a
+    `title` in `data` reads as it always did: the sentences alone.
+    """
+    reason = data.get("reason_sentence", "") or "This boost was stopped."
+    refunded = int(data.get("refunded") or 0)
+    if refunded > 0:
+        verb = "is" if refunded == 1 else "are"
+        sentences = (
+            f"{reason} {_plural(refunded, 'credit', 'credits')} {verb} back "
+            f"in your wallet."
+        )
+    else:
+        sentences = reason
+    title = (data.get("title") or "").strip()
+    if not title:
+        return BOOST_STOPPED_TITLE, sentences
+    rest = f" · {sentences}"
+    room = max(1, REMOVED_PUSH_BODY_MAX - len(rest))
+    return BOOST_STOPPED_TITLE, f"{_truncate(title, room)}{rest}"
+
+
+def boost_stopped_list_text(data) -> str:
+    """The list row's text for a boost_stopped. With the boost's title it is
+    the push body, which starts with the title; a row without one keeps the
+    text it always had ("Your boost was stopped · {sentences}")."""
+    title, body = boost_stopped_copy(data)
+    if (data.get("title") or "").strip():
+        return body
+    return f"{title} · {body}"
+
+
 def trial_digest_copy(data) -> tuple:
     """(title, body) for a trial_digest, from `data` alone. Shared with
     grouping_service so in-app + push text can't drift."""
@@ -532,6 +599,15 @@ def build_notification_payload(notification: "Notification") -> dict:
 
     elif notification.type == Notification.Type.TRIAL_DIGEST:
         title, body = trial_digest_copy(notification.data)
+
+    elif notification.type == Notification.Type.PROMOTED_TRIAL:
+        title, body = promoted_trial_copy(notification.data, actor_name)
+
+    elif notification.type == Notification.Type.BOOST_ENDED:
+        title, body = boost_ended_copy(notification.data)
+
+    elif notification.type == Notification.Type.BOOST_STOPPED:
+        title, body = boost_stopped_copy(notification.data)
 
     elif notification.type == Notification.Type.CAREER_VERIFICATION_REQUEST:
         entry_title = notification.data.get("entry_title", "a career entry")
@@ -1220,6 +1296,74 @@ class NotificationService:
             _dispatch(notification)
         return notification
 
+
+    # ──────────────────────────────────────────
+    # BOOSTS (apps/boosts)
+    # ──────────────────────────────────────────
+    @staticmethod
+    def promoted_trial(actor_org, recipient_user, recruitment, reasons, boost_id):
+        """
+        A boosted trial's ONE push to a player it fits. Called ONLY from the
+        ``boosts.push_trial`` task; the dedup key (boost, player) is what
+        makes a redelivered task send nothing twice. Returns the row, or None
+        when this player already had it.
+        """
+        notification = NotificationService._create_once(
+            f"promoted_trial:{boost_id}:{recipient_user.id}",
+            type=Notification.Type.PROMOTED_TRIAL,
+            recruitment=recruitment,
+            data={
+                "recruitment_id": str(recruitment.id),
+                "recruitment_title": recruitment.title,
+                "reasons_line": trial_reasons_line(reasons),
+                "boost_id": str(boost_id),
+            },
+            **NotificationService._actor_kwargs(actor_org=actor_org),
+            **NotificationService._recipient_kwargs(
+                recipient_user=recipient_user
+            ),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
+
+    @staticmethod
+    def _boost_data(boost, **extra) -> dict:
+        data = {"boost_id": str(boost.id), "title": boost.title, **extra}
+        if boost.organization_id:
+            data["organization"] = _org_data(boost.organization)
+        return data
+
+    @staticmethod
+    def boost_ended(boost, recipient_user, *, reach, taps):
+        """A boost ran its course: to one person, once per (boost, person)."""
+        notification = NotificationService._create_once(
+            f"boost_ended:{boost.id}:{recipient_user.id}",
+            type=Notification.Type.BOOST_ENDED,
+            data=NotificationService._boost_data(boost, reach=reach, taps=taps),
+            **NotificationService._actor_kwargs(actor_org=boost.organization),
+            **NotificationService._recipient_kwargs(recipient_user=recipient_user),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
+
+    @staticmethod
+    def boost_stopped(boost, recipient_user, *, reason_sentence, refunded):
+        """A boost was stopped (its target went, or Goatza stopped it): to one
+        person, once per (boost, person). A cancel by the owner sends none."""
+        notification = NotificationService._create_once(
+            f"boost_stopped:{boost.id}:{recipient_user.id}",
+            type=Notification.Type.BOOST_STOPPED,
+            data=NotificationService._boost_data(
+                boost, reason_sentence=reason_sentence, refunded=refunded,
+            ),
+            **NotificationService._actor_kwargs(actor_org=boost.organization),
+            **NotificationService._recipient_kwargs(recipient_user=recipient_user),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
 
     @staticmethod
     def career_add_prompt(actor_org, recipient_user, recruitment, application_id):

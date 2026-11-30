@@ -14,6 +14,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.billing.catalog import MEMBERSHIP
 from apps.billing.entitlements import PERSON
 from apps.billing.models import (
     Feature,
@@ -97,7 +98,12 @@ def ensure_plan_features(plan) -> int:
     A row for every feature of the plan's audience, so the admin has something
     to edit. A new row says exactly what having no row meant (not included), so
     this changes nobody's plan, and no badge needs re-syncing for it.
+
+    Never for a credits plan (``Plan.kind``): it includes no features, and
+    PlanFeature.clean refuses one (bulk_create here would skip that check).
     """
+    if plan.kind != MEMBERSHIP:
+        return 0
     have = set(plan.plan_features.values_list("feature_id", flat=True))
     missing = [
         PlanFeature(

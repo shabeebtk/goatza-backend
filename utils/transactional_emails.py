@@ -1523,36 +1523,57 @@ def send_billing_renewal_reminder_email(subscription) -> None:
     )
 
 
+def _is_credits(subscription) -> bool:
+    """A credits plan (``Plan.kind``): monthly boost credits, never Pro."""
+    from apps.billing.catalog import CREDITS
+
+    return getattr(subscription.plan, "kind", None) == CREDITS
+
+
 def send_billing_payment_failed_email(subscription) -> None:
-    """A renewal failed and is being retried: Pro stays on meanwhile."""
+    """A renewal failed and is being retried: Pro stays on meanwhile (a
+    credits plan has no Pro to keep, so its copy says only the retry)."""
     plan_name = subscription.plan.name
+    credits = _is_credits(subscription)
+    meanwhile = "" if credits else " and Pro stays on meanwhile"
     _send_billing(
         "billing_payment_failed",
         subject=f"We couldn't renew {plan_name}",
         text_body=(
             f"We couldn't renew {plan_name}. We'll try again over the next "
-            f"few days and Pro stays on meanwhile. Check your UPI app or "
-            f"card, or open Billing."
+            f"few days{meanwhile}. Check your UPI app or card, or open "
+            f"Billing."
         ),
         template=BILLING_PAYMENT_FAILED_TEMPLATE,
-        context={"plan_name": plan_name},
+        context={"plan_name": plan_name, "credits": credits},
         owner=subscription,
     )
 
 
 def send_billing_pro_ended_email(subscription) -> None:
-    """The retries ran out: the account is on Free now. Nothing deleted."""
+    """The retries ran out: the account is on Free now. Nothing deleted.
+    A credits plan "has stopped": the credits already given stay."""
     plan_name = subscription.plan.name
-    _send_billing(
-        "billing_pro_ended",
-        subject=f"{plan_name} has ended",
-        text_body=(
+    credits = _is_credits(subscription)
+    if credits:
+        subject = f"{plan_name} has stopped"
+        text_body = (
+            f"{plan_name} has stopped. You keep the credits you have. Start "
+            f"monthly credits again anytime from Billing."
+        )
+    else:
+        subject = f"{plan_name} has ended"
+        text_body = (
             f"{plan_name} has ended. You're on Free now. Nothing was "
             f"deleted; you can't add more than the Free limits. Renew "
             f"anytime from Billing."
-        ),
+        )
+    _send_billing(
+        "billing_pro_ended",
+        subject=subject,
+        text_body=text_body,
         template=BILLING_PRO_ENDED_TEMPLATE,
-        context={"plan_name": plan_name},
+        context={"plan_name": plan_name, "credits": credits},
         owner=subscription,
     )
 
@@ -1560,6 +1581,10 @@ def send_billing_pro_ended_email(subscription) -> None:
 PAID_BY_DELETED_ACCOUNT_LINE = (
     "It was paid for by an account that has since been deleted, so it won't "
     "renew. Start Pro again from Billing to keep it."
+)
+PAID_BY_DELETED_ACCOUNT_CREDITS_LINE = (
+    "It was paid for by an account that has since been deleted, so it won't "
+    "renew. Start monthly credits again from Billing to keep them coming."
 )
 
 
@@ -1573,20 +1598,137 @@ def send_billing_cancelled_email(subscription, paid_by_deleted_account=False) ->
     """
     plan_name = subscription.plan.name
     until = format_day(subscription.current_period_end)
-    extra = f" {PAID_BY_DELETED_ACCOUNT_LINE}" if paid_by_deleted_account else ""
+    credits = _is_credits(subscription)
+    deleted_line = (
+        PAID_BY_DELETED_ACCOUNT_CREDITS_LINE if credits
+        else PAID_BY_DELETED_ACCOUNT_LINE
+    )
+    extra = f" {deleted_line}" if paid_by_deleted_account else ""
+    if credits:
+        body = (
+            f"{plan_name} is cancelled. It runs until {until}, you won't be "
+            f"charged again, and you keep the credits you have.{extra}"
+        )
+    else:
+        body = (
+            f"{plan_name} is cancelled. It stays on until {until} and you "
+            f"won't be charged again.{extra}"
+        )
     _send_billing(
         "billing_cancelled",
         subject=f"{plan_name} is cancelled",
-        text_body=(
-            f"{plan_name} is cancelled. It stays on until {until} and you "
-            f"won't be charged again.{extra}"
-        ),
+        text_body=body,
         template=BILLING_CANCELLED_TEMPLATE,
         context={
             "plan_name": plan_name,
             "until": until,
+            "credits": credits,
             "paid_by_deleted_account": paid_by_deleted_account,
-            "paid_by_deleted_account_line": PAID_BY_DELETED_ACCOUNT_LINE,
+            "paid_by_deleted_account_line": deleted_line,
         },
         owner=subscription,
+    )
+
+
+# ---------------------------------------------------------------------
+# Credits (apps/credits) — a pack's receipt and "your credits expire soon".
+# The same recipients and footer as billing: the person, or a club's members
+# holding billing.manage. Receipts, never tax invoices.
+# ---------------------------------------------------------------------
+
+CREDITS_RECEIPT_TEMPLATE = "emails/credits_receipt.html"
+CREDITS_EXPIRING_TEMPLATE = "emails/credits_expiring.html"
+
+
+def credits_wallet_url(owner):
+    """The wallet: the person's or the club's."""
+    base = shared_email_context()["frontend_base_url"]
+    if owner.user_id:
+        return f"{base}/settings/billing/credits"
+    return f"{base}/organization/admin/{owner.organization_id}/billing/credits"
+
+
+def send_credits_receipt_email(payment) -> None:
+    """"Payment received · ₹499 · 550 credits", for a credit pack."""
+    try:
+        purchase = payment.credit_purchase
+        lot = getattr(payment, "credit_lot", None)
+        credits = f"{purchase.total:,} credits"
+        amount = format_rupees(payment.amount, payment.currency)
+        paid_on = format_day(payment.paid_at)
+        lasts_until = format_day(lot.expires_at) if lot else ""
+        receipt_url = f"{billing_links(payment)['receipt_base']}/{payment.id}"
+    except Exception as exc:
+        logger.warning(f"transactional_emails | credits_receipt failed | {exc}")
+        return
+
+    method_line = (
+        f"Paid with: {payment.method_detail}\n" if payment.method_detail else ""
+    )
+    lasts_line = (
+        f"Your credits last until {lasts_until}.\n" if lasts_until else ""
+    )
+    _send_billing(
+        "credits_receipt",
+        subject=f"Payment received · {amount} · {credits}",
+        text_body=(
+            f"Thanks, we received {amount} for {credits}.\n\n"
+            f"Receipt: {payment.receipt_number}\n"
+            f"Date: {paid_on}\n"
+            f"{method_line}{lasts_line}\n"
+            f"View receipt: {receipt_url}\n\n"
+            f"{PRICES_INCLUDE_TAX} {RECEIPT_NOT_INVOICE}"
+        ),
+        template=CREDITS_RECEIPT_TEMPLATE,
+        context={
+            "amount": amount,
+            "credits": credits,
+            "description": payment.description,
+            "receipt_number": payment.receipt_number,
+            "paid_on": paid_on,
+            "method_detail": payment.method_detail,
+            "lasts_until": lasts_until,
+            "receipt_url": receipt_url,
+            "receipt_not_invoice": RECEIPT_NOT_INVOICE,
+            "prices_include_tax": PRICES_INCLUDE_TAX,
+        },
+        owner=payment,
+    )
+
+
+def send_credits_expiring_email(owner, lots) -> None:
+    """
+    "{n} credits expire on {date}": ``lots`` are one account's lots expiring
+    soon (a pack, autopay or a grant), soonest first. The subject names the
+    soonest day and what expires that day; the body adds the rest.
+    """
+    first_day = format_day(lots[0].expires_at)
+    on_first_day = sum(
+        lot.credits_remaining for lot in lots
+        if format_day(lot.expires_at) == first_day
+    )
+    later = sum(lot.credits_remaining for lot in lots) - on_first_day
+    last_day = format_day(lots[-1].expires_at)
+    wallet_url = credits_wallet_url(owner)
+
+    subject = f"{on_first_day:,} credits expire on {first_day}"
+    more = (
+        f" Another {later:,} expire by {last_day}." if later else ""
+    )
+    _send_billing(
+        "credits_expiring",
+        subject=subject,
+        text_body=(
+            f"{subject}.{more} Use them on a boost before then: credits "
+            f"that expire are gone.\n\nUse them: {wallet_url}"
+        ),
+        template=CREDITS_EXPIRING_TEMPLATE,
+        context={
+            "credits": f"{on_first_day:,}",
+            "first_day": first_day,
+            "later": f"{later:,}" if later else "",
+            "last_day": last_day,
+            "wallet_url": wallet_url,
+        },
+        owner=owner,
     )

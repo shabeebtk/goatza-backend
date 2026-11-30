@@ -177,6 +177,14 @@ class PlanSnapshot:
     values: dict
     # [{"currency", "interval", "amount"}], active only
     prices: list
+    # "membership" | "credits" (Plan.kind). A credits plan never gives a
+    # plan, a feature or the badge; monthly_credits is its credits a month.
+    kind: str
+    monthly_credits: int | None
+
+    @property
+    def is_membership(self):
+        return self.kind == code_catalog.MEMBERSHIP
 
     def price(self, interval="month", currency="INR"):
         return next(
@@ -195,6 +203,8 @@ class CatalogSnapshot:
     subscriptions_open: bool
     features: dict                                     # key → FeatureInfo
     plans: list = field(default_factory=list)          # PlanSnapshot, sorted
+    credits_open: bool = False
+    boosts_open: bool = False
 
     @classmethod
     def from_dict(cls, data):
@@ -202,6 +212,8 @@ class CatalogSnapshot:
             plans_live=data["settings"]["plans_live"],
             pricing_visible=data["settings"]["pricing_visible"],
             subscriptions_open=data["settings"]["subscriptions_open"],
+            credits_open=data["settings"]["credits_open"],
+            boosts_open=data["settings"]["boosts_open"],
             features={
                 row["key"]: FeatureInfo(**row) for row in data["features"]
             },
@@ -212,10 +224,14 @@ class CatalogSnapshot:
         return next((plan for plan in self.plans if plan.id == plan_id), None)
 
     def default_plan(self, audience):
+        # Membership only (Plan.kind): Plan.clean already refuses a default
+        # credits plan, and a row edited past it must not become everyone's.
         return next(
             (
                 plan for plan in self.plans
-                if plan.audience == audience and plan.is_default
+                if plan.audience == audience
+                and plan.is_default
+                and plan.is_membership
             ),
             None,
         )
@@ -261,6 +277,8 @@ def load_catalog() -> dict:
             "subscriptions_open": bool(
                 settings_row and settings_row.subscriptions_open
             ),
+            "credits_open": bool(settings_row and settings_row.credits_open),
+            "boosts_open": bool(settings_row and settings_row.boosts_open),
         },
         "features": [
             {
@@ -293,6 +311,8 @@ def load_catalog() -> dict:
                 "sort_order": plan.sort_order,
                 "values": values.get(plan.id, {}),
                 "prices": prices.get(plan.id, []),
+                "kind": plan.kind,
+                "monthly_credits": plan.monthly_credits,
             }
             for plan in Plan.objects.order_by("sort_order", "key")
         ],
@@ -338,11 +358,15 @@ def _subscription_row(subscription) -> dict:
     return {
         "id": str(subscription.id),
         "plan_id": str(subscription.plan_id),
+        # Plan.kind: entitlements reads "membership" rows only. A credits
+        # subscription is cached too, and decides nothing.
+        "kind": subscription.plan.kind,
         "status": subscription.status,
         "starts_at": subscription.starts_at,
         "current_period_end": subscription.current_period_end,
         "created_at": subscription.created_at,
     }
+
 
 def _grant_row(grant) -> dict:
     return {
@@ -384,6 +408,7 @@ def load_account_rows(kind, ids) -> dict:
     subscriptions = (
         Subscription.objects
         .filter(Subscription.live_q(now), **where)
+        .select_related("plan")
         .order_by("-created_at", "-id")
     )
     for subscription in subscriptions:
@@ -413,13 +438,27 @@ def load_account_rows(kind, ids) -> dict:
     return rows
 
 
+def _is_current_shape(cached) -> bool:
+    """
+    An entry this deploy can read. One a previous deploy wrote without
+    subscriptions (Phase 1), or with subscription rows that carry no "kind"
+    (before Phase 4A), is a miss: without the kind, a credits subscription
+    would read as a membership.
+    """
+    if not isinstance(cached, dict) or not ACCOUNT_ROW_KINDS <= set(cached):
+        return False
+    rows = cached.get("subscriptions")
+    return isinstance(rows, list) and all(
+        isinstance(row, dict) and "kind" in row for row in rows
+    )
+
+
 def get_account_rows(kind, account_id, fresh=False) -> dict:
     key = CacheKeys.billing_account(kind, account_id)
 
     if not fresh:
         cached = _cache_get(key)
-        # An entry a previous deploy wrote without subscriptions is a miss.
-        if isinstance(cached, dict) and ACCOUNT_ROW_KINDS <= set(cached):
+        if _is_current_shape(cached):
             return cached
 
     rows = load_account_rows(kind, [account_id])[str(account_id)]
@@ -476,10 +515,14 @@ def build_public_plans(snapshot) -> dict:
             feature for feature in snapshot.features.values()
             if feature.audience == audience and feature.show_on_pricing
         ]
+        # Membership plans only (Plan.kind): credits plans are sold from the
+        # wallet, never on /pricing.
         return [
             _public_plan(plan, features)
             for plan in snapshot.plans
-            if plan.audience == audience and plan.is_public
+            if plan.audience == audience
+            and plan.is_public
+            and plan.is_membership
         ]
 
     return {

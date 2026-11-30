@@ -161,6 +161,14 @@ INSTALLED_APPS = [
     # Plans and the switchboard: what each plan includes, as rows the founder
     # edits. Everything is off until it is switched on in the admin.
     'apps.billing',
+    # Credits: Goatza's own currency for boosts. The wallet (lots, the
+    # append-only ledger), credit packs and their one-time payments, Pro's
+    # monthly credits. Hidden until BillingSettings.credits_open is on.
+    'apps.credits',
+    # Boosts: credits spent to show one trial, post, page or profile to more
+    # of the right people, always labelled Promoted. Never changes organic
+    # ranking. Hidden until BillingSettings.boosts_open is on.
+    'apps.boosts',
     # Who viewed a person's profile (one row per viewer per day), private
     # browsing, and the 90-day retention. Organizations are always named.
     'apps.profileviews',
@@ -408,6 +416,12 @@ REST_FRAMEWORK = {
         # .CheckoutThrottle). Per ACTOR. Each one can make a subscription at
         # the payment provider; nobody honestly needs more than a few.
         'billing_checkout': '10/hour',
+        # Boosts (apps/boosts/throttles.py). Per ACTOR. The sheet re-asks the
+        # estimate 400 ms after every change; a start spends credits; the
+        # impression/tap beacons send up to 20 events a call.
+        'boost_estimate': '60/min',
+        'boost_start': '30/hour',
+        'boost_events': '120/min',
         # Recording that a signed-in actor opened a profile
         # (profileviews.views, ScopedRateThrottle). Per USER, whichever actor
         # header: generous, because scrolling through applicants opens many
@@ -1108,6 +1122,47 @@ CELERY_BEAT_SCHEDULE = {
         "options": {"expires": 3600},
     },
 
+    # ── Credits ─────────────────────────────────────────────────────────────
+
+    # Hourly at minute 35, clear of the badge sync at :20: due credit lots →
+    # 0 (one "expire" ledger row per account), then credit purchases whose
+    # checkout was never finished (apps/credits/services/credit_jobs.py).
+    # Expires in 50 minutes — the next tick does the same work.
+    "credits.expire": {
+        "task": "credits.expire",
+        "schedule": crontab(minute=35),
+        "options": {"expires": 3000},
+    },
+
+    # Hourly at minute 40, after the expiry at :35, so a month's Pro credits
+    # that ran out are swept before the next month's arrive. Only while
+    # credits_open is on; each account at most once a month.
+    "credits.grant_monthly": {
+        "task": "credits.grant_monthly",
+        "schedule": crontab(minute=40),
+        "options": {"expires": 3000},
+    },
+
+    # Daily 10:15 IST, after the renewal reminders at 10:05: "{n} credits
+    # expire on {date}" for bought or given credits expiring within 7 days.
+    "credits.expiry_reminders": {
+        "task": "credits.expiry_reminders",
+        "schedule": crontab(hour=10, minute=15),
+        "options": {"expires": 3600},
+    },
+
+    # ── Boosts ──────────────────────────────────────────────────────────────
+
+    # Every 15 minutes: boosts whose time is up → ended (BOOST_ENDED); active
+    # boosts whose target is no longer eligible → stopped with unused whole
+    # days back (BOOST_STOPPED); 200 a run (apps/boosts/services/boost_jobs.py).
+    # Expires in 14 minutes — the next tick does the same work.
+    "boosts.lifecycle": {
+        "task": "boosts.lifecycle",
+        "schedule": crontab(minute="*/15"),
+        "options": {"expires": 840},
+    },
+
     # ── Profile views ───────────────────────────────────────────────────────
 
     # Daily 04:15 IST, after the webhook-log purge: delete profile views older
@@ -1406,6 +1461,13 @@ BILLING_RECEIPT_PREFIX = (
     (os.getenv("BILLING_RECEIPT_PREFIX") or "GZ").strip().upper()
 )
 # ------ PAYMENTS END ------/
+
+# ------ CREDITS (apps/credits) ------/
+# How long credits that were PAID for last: a pack, or a month of a credits
+# plan (autopay). Pro's own monthly credits last one month, and a grant
+# whatever the admin chooses. Credits have no cash value.
+CREDITS_PURCHASED_EXPIRY_MONTHS = 12
+# ------ CREDITS END ------/
 
 # ------ PROFILE VIEWS (apps/profileviews) ------/
 # How long a profile view is kept. The longest window anyone can read is 90

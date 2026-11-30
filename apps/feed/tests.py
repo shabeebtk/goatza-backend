@@ -883,7 +883,9 @@ class ExplorePlayersFilterTests(APITestCase):
         resp = self._get()
         data = resp.data["data"]
 
-        self.assertEqual(set(data.keys()), {"next_cursor", "mode", "results"})
+        # "promoted" (apps/boosts) sits beside the results; empty here.
+        self.assertEqual(set(data.keys()), {"next_cursor", "mode", "results", "promoted"})
+        self.assertEqual(data["promoted"], [])
         self.assertEqual(data["mode"], "nearby")  # actor has a location
 
         ids = [str(r["id"]) for r in data["results"]]
@@ -1035,7 +1037,9 @@ class ExploreOrganizationsFilterTests(APITestCase):
         resp = self._get()
         data = resp.data["data"]
 
-        self.assertEqual(set(data.keys()), {"next_cursor", "mode", "results"})
+        # "promoted" (apps/boosts) sits beside the results; empty here.
+        self.assertEqual(set(data.keys()), {"next_cursor", "mode", "results", "promoted"})
+        self.assertEqual(data["promoted"], [])
         ids = [str(r["id"]) for r in data["results"]]
         self.assertIn(str(near.id), ids)
         self.assertNotIn(str(followed.id), ids)   # rails still exclude followed

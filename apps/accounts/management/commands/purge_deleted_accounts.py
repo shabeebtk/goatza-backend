@@ -34,7 +34,12 @@ WHAT HAPPENS TO A USER'S DATA — the three buckets, and why each is what it is:
   recruitments.TrialAlertSettings), and scouting both ways: their own
   watchlists and entries as a coach or scout, and every entry in anyone's
   list where they are the player (scouting.Watchlist,
-  scouting.WatchlistEntry). None of
+  scouting.WatchlistEntry), and their credits: every lot, the whole ledger
+  and the monthly-credits clock (credits.CreditLot, credits.CreditTransaction,
+  credits.CreditGrantState) — credits have no cash value and are lost with
+  the account; the pack purchases stay, beside the billing Payments, as the
+  money's record; and their boosts (boosts.Boost): the ones they paid for,
+  and every boost of their profile or their posts. None of
   these mean anything once the person is gone, and a follow edge pointing at a
   tombstone would keep inflating somebody else's follower count. A view they
   made acting for an organization stays: that view is the club's.
@@ -85,7 +90,9 @@ from django.utils import timezone
 from apps.accounts.models import User, UserProfile
 from apps.billing.models import FeatureOverride, PlanGrant
 from apps.billing.services.account_closure import end_billing_for_deleted_user
+from apps.boosts.models import Boost
 from apps.connections.models import Follow
+from apps.credits.models import CreditGrantState, CreditLot, CreditTransaction
 from apps.enquiries.models import Enquiry
 from apps.notifications.models import Notification, UserFCMToken
 from apps.organization.models import OrganizationProfile
@@ -225,7 +232,10 @@ class Command(BaseCommand):
                 f"trial_alerts={counts['trial_alerts']} "
                 f"trial_alert_settings={counts['trial_alert_settings']} "
                 f"watchlists={counts['watchlists']} "
-                f"watchlist_entries={counts['watchlist_entries']}"
+                f"watchlist_entries={counts['watchlist_entries']} "
+                f"credit_lots={counts['credit_lots']} "
+                f"credit_transactions={counts['credit_transactions']} "
+                f"boosts={counts['boosts']}"
             )
             self.stdout.write(f"  purged {user.id}")
 
@@ -350,6 +360,28 @@ class Command(BaseCommand):
             + WatchlistEntry.objects.filter(player=user).delete()[0]
         )
         counts["watchlists"] = Watchlist.objects.filter(owner=user).delete()[0]
+
+        # Their boosts: the ones they paid for, and every boost of their
+        # profile or their posts (an organization's boost of its own post is
+        # not theirs and stays). FIRST: a boost points at the ledger row that
+        # paid for it (PROTECT), and the ledger goes next. Nothing is refunded:
+        # there is no account left to refund to.
+        counts["boosts"] = Boost.objects.filter(
+            Q(user=user) | Q(profile_user=user) | Q(post__author_user=user)
+        ).delete()[1].get("boosts.Boost", 0)
+
+        # Their credits: every lot, the whole ledger (the one way ledger rows
+        # ever leave, purge_account) and the monthly-credits clock. Credits
+        # have no cash value and go with the account. Their pack purchases
+        # stay, like the billing Payments beside them: the money's record.
+        # The grant state first: it points at a lot.
+        counts["credit_grant_states"] = (
+            CreditGrantState.objects.filter(user=user).delete()[0]
+        )
+        counts["credit_transactions"] = (
+            CreditTransaction.objects.purge_account(user_id=user.id)[0]
+        )
+        counts["credit_lots"] = CreditLot.objects.filter(user=user).delete()[0]
 
         # OTPs live in the cache, not in a table (utils.otp_validation), so
         # "delete the OTP rows" is deleting these keys — before the email is

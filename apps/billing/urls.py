@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import include, path
 
 from apps.billing.views.billing_views import (
     CheckoutAPIView,
@@ -27,6 +27,10 @@ urlpatterns = [
     path('subscription/cancel', SubscriptionCancelAPIView.as_view(), name='billing-subscription-cancel'),
     path('subscription/switch', SubscriptionSwitchAPIView.as_view(), name='billing-subscription-switch'),
     path('subscription/resume', SubscriptionResumeAPIView.as_view(), name='billing-subscription-resume'),
+
+    # The credits wallet (apps/credits): /billing/credits, /history,
+    # /checkout, /checkout/confirm.
+    path('', include('apps.credits.urls')),
 
     path('payments', PaymentsAPIView.as_view(), name='billing-payments'),
     path('payments/<uuid:payment_id>', PaymentDetailAPIView.as_view(), name='billing-payment-detail'),

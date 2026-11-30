@@ -3,10 +3,14 @@
 The renewal retries ran out (status halted): the account is on Free now.
 Nothing is deleted (apps/billing apply_state, once per move into halted).
 
-Context: plan_name, billing_url, footer_text, seller_name, support_email.
+A credits plan (Plan.kind, ``credits``) "has stopped": no more monthly
+credits, and the ones already given stay until they expire.
+
+Context: plan_name, credits, billing_url, footer_text, seller_name,
+support_email.
 {% endcomment %}
-{% block preheader %}You're on Free now. Nothing was deleted.{% endblock %}
-{% block content %}<div style="margin:0 0 12px 0;font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:26px;color:#111111;line-height:1.15;">{{ plan_name }} has ended</div><p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#555555;line-height:1.65;">You're on Free now. Nothing was deleted; you can't add more than the Free limits. Renew anytime from Billing.</p><table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 12px 0;">
+{% block preheader %}{% if credits %}You keep the credits you have.{% else %}You're on Free now. Nothing was deleted.{% endif %}{% endblock %}
+{% block content %}<div style="margin:0 0 12px 0;font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:26px;color:#111111;line-height:1.15;">{{ plan_name }} {% if credits %}has stopped{% else %}has ended{% endif %}</div><p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#555555;line-height:1.65;">{% if credits %}You keep the credits you have. Start monthly credits again anytime from Billing.{% else %}You're on Free now. Nothing was deleted; you can't add more than the Free limits. Renew anytime from Billing.{% endif %}</p><table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 12px 0;">
   <tr><td style="background-color:#00B562;border-radius:10px;">
     <a href="{{ billing_url }}" style="display:inline-block;padding:13px 28px;font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:15px;color:#ffffff;text-decoration:none;letter-spacing:0.4px;">Open Billing</a>
   </td></tr></table>{% endblock %}

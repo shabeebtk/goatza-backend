@@ -10,6 +10,7 @@ from apps.feed.services.feed_services import FeedService
 from apps.feed.services.impression_services import FeedImpressionService
 from apps.feed.services.ranking_services import FeedRankingService
 from apps.feed.throttles import FeedImpressionThrottle
+from apps.boosts.selectors.delivery import SURFACE_FEED, promoted_for
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,11 @@ class FeedAPIView(BaseAPIView):
     """
 
     MAX_SEEN_IDS = 30
+
+    # The Promoted slot (apps/boosts): at most one per page, at this 0-based
+    # position, and never on a page shorter than PROMOTED_MIN_PAGE.
+    PROMOTED_POSITION = 3
+    PROMOTED_MIN_PAGE = 4
 
     def get(self, request):
         TAG = "FeedAPIView"
@@ -64,12 +70,26 @@ class FeedAPIView(BaseAPIView):
                 context={"user_reactions": user_reactions}
             )
 
+            # 4. PROMOTED — beside the results, never in them: the ranked page
+            # above is exactly what it would be without boosts (Plans rule 6).
+            promoted = []
+            if len(posts) >= self.PROMOTED_MIN_PAGE:
+                position = min(self.PROMOTED_POSITION, len(posts))
+                promoted = [
+                    {"position": position, **item}
+                    for item in promoted_for(
+                        actor, SURFACE_FEED, limit=1,
+                        exclude_ids=[post.id for post in posts],
+                    )
+                ]
+
             return response_data(
                 success=True,
                 message="Feed fetched successfully",
                 data={
                     "next_cursor": page["next_cursor"],
-                    "results": serializer.data
+                    "results": serializer.data,
+                    "promoted": promoted,
                 }
             )
 

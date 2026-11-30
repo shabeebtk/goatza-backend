@@ -77,6 +77,16 @@ class Notification(BaseUUIDModel):
         # when they can no longer handle enquiries), actor_org = the org.
         # Copy comes from `data` alone (enquiry_follow_up_copy).
         ENQUIRY_FOLLOW_UP = "enquiry_follow_up", "Enquiry Follow-up"
+        # Boosts (apps/boosts). PROMOTED_TRIAL: a club boosted a trial that
+        # fits this player, the boost's ONE push (boosts.push_trial), with the
+        # club as actor_org; "Promoted" is always in its text. BOOST_ENDED /
+        # BOOST_STOPPED: to the PERSON who should hear about a boost (its
+        # owner; for an org, who started it or the billing.manage members),
+        # with the org as actor_org for an org's boost and no actor for a
+        # person's. Copy comes from `data` alone (boost_*_copy).
+        PROMOTED_TRIAL = "promoted_trial", "Promoted Trial"
+        BOOST_ENDED = "boost_ended", "Boost Ended"
+        BOOST_STOPPED = "boost_stopped", "Boost Stopped"
         # future:
         # TRIAL = "trial"
         

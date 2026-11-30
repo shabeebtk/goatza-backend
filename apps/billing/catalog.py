@@ -27,6 +27,13 @@ LIMIT = "limit"
 FREE = "free"
 PRO = "pro"
 
+# A plan's kind (``Plan.kind``). A MEMBERSHIP plan is what entitlements read:
+# Free, Player Pro, Club Pro. A CREDITS plan is autopay for boost credits
+# (Phase 4A, apps/credits): a Razorpay subscription like Pro, that never gives
+# a plan, a feature or the badge.
+MEMBERSHIP = "membership"
+CREDITS = "credits"
+
 
 class FeatureKey(models.TextChoices):
     PERSON_HIGHLIGHTS = "person.highlights", "Highlight videos"
@@ -150,7 +157,7 @@ FEATURES = {
         _limit(
             K.PERSON_MONTHLY_CREDITS, "Boost credits every month",
             "credits", "credit",
-            default=0, free=0, pro=50, available=False,
+            default=0, free=0, pro=50,
         ),
         _switch(
             K.PERSON_PRO_BADGE, "Pro badge",
@@ -229,7 +236,7 @@ FEATURES = {
         _limit(
             K.ORG_MONTHLY_CREDITS, "Boost credits every month",
             "credits", "credit",
-            default=0, free=0, pro=200, available=False,
+            default=0, free=0, pro=200,
         ),
         _switch(
             K.ORG_PRO_BADGE, "Pro badge",

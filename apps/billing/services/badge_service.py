@@ -29,6 +29,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.billing.catalog import MEMBERSHIP
 from apps.billing.entitlements import ORGANIZATION, PERSON, Account, Reader
 from apps.billing.models import FeatureOverride, PlanGrant, Subscription
 from apps.billing.selectors.catalog_selectors import (
@@ -70,6 +71,9 @@ def _candidate_ids(kind) -> list:
     """
     Whoever has the badge now, plus whoever has something that could give it,
     plus whoever's subscription stopped giving it in the last two days.
+
+    Membership subscriptions only (``Plan.kind``): a credits subscription
+    never gives the badge, so its account is not a candidate for it.
     """
     now = timezone.now()
     column = _COLUMNS[kind]
@@ -84,6 +88,7 @@ def _candidate_ids(kind) -> list:
             Subscription.access_q(now)
             | Q(current_period_end__gt=ended_since, current_period_end__lte=now)
             | Q(ended_at__gt=ended_since),
+            plan__kind=MEMBERSHIP,
             **{f"{column}__isnull": False},
         )
         .values_list(column, flat=True)

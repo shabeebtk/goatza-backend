@@ -4,7 +4,8 @@ The scheduled work behind payments. Each function is one job: a beat entry
 for the Render Cron fallback all call it.
 
 * ``reconcile_subscriptions`` — every 30 minutes. Webhooks are an
-  optimisation; this is what keeps our rows right when one is lost.
+  optimisation; this is what keeps our rows right when one is lost. Both
+  kinds (``Plan.kind``); finishing a switch is membership only.
 * ``send_renewal_reminders`` — daily 10:05 IST.
 * ``purge_provider_events`` — daily 04:00 IST.
 
@@ -18,6 +19,7 @@ from datetime import timedelta
 from django.db.models import F, Q
 from django.utils import timezone
 
+from apps.billing.catalog import MEMBERSHIP
 from apps.billing.models import (
     ACCESS_STATUSES,
     ProviderEvent,
@@ -58,7 +60,8 @@ def _reconcile_candidates(now, limit):
     1. ``created`` (checkout never finished) older than 24 h;
     2. scheduled rows (a switch or resume) whose start has come, not synced
        since;
-    3. a switch's old subscription not yet cancelled at period end;
+    3. a switch's old subscription not yet cancelled at period end
+       (membership only: a credits plan has no switch);
     4. anything not terminal (and not ``created``) not synced for 12 h, or
        still giving access past its period end.
     """
@@ -90,6 +93,7 @@ def _reconcile_candidates(now, limit):
             status__in=CANCELLABLE_STATUSES,
             cancel_at_period_end=False,
             replaced_by__status__in=SWITCHABLE_STATUSES,
+            plan__kind=MEMBERSHIP,
         )
         .distinct()
         .order_by("created_at"),
@@ -185,8 +189,9 @@ def reconcile_subscriptions(now=None, limit=RECONCILE_LIMIT) -> dict:
 def send_renewal_reminders(now=None) -> int:
     """
     "<Plan> renews on <date> for ₹<amount>", two to three days before an
-    active subscription that isn't cancelled is charged again. Returns how
-    many went out.
+    active subscription that isn't cancelled is charged again, either kind
+    ("Credits 300 / month renews on 12 Jan for ₹249"). Returns how many went
+    out.
 
     SAFE TO RUN TWICE: each row is CLAIMED first, by a conditional update of
     ``reminder_sent_for`` to the charge date, and only the run that wins the

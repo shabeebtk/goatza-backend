@@ -19,6 +19,7 @@ from apps.billing.models import PlanPrice, Subscription
 from apps.billing.payments.base import (
     PaymentProvider,
     ProviderError,
+    ProviderOrder,
     ProviderPayment,
     ProviderSubscription,
 )
@@ -43,6 +44,15 @@ def checkout_signature(payment_id, provider_subscription_id, secret=KEY_SECRET):
     return hmac.new(
         secret.encode(),
         f"{payment_id}|{provider_subscription_id}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def order_signature(provider_order_id, payment_id, secret=KEY_SECRET):
+    """Razorpay's order checkout signature: "<order_id>|<payment_id>"."""
+    return hmac.new(
+        secret.encode(),
+        f"{provider_order_id}|{payment_id}".encode(),
         hashlib.sha256,
     ).hexdigest()
 
@@ -88,6 +98,13 @@ class FakeProvider(PaymentProvider):
         self.fetched = []
         self.fail_next = None
         self._n = 0
+        # Orders (credit packs): the provider's view of each order, the
+        # payments made against it, and every payment by id.
+        self.orders = {}
+        self.order_payments = {}
+        self.payments = {}
+        self.orders_created = []
+        self.captured = []
 
     def _next(self, prefix):
         self._n += 1
@@ -137,7 +154,45 @@ class FakeProvider(PaymentProvider):
         return self.remote[id]
 
     def fetch_payment(self, id):
-        raise ProviderError("not_found", "No such payment.")
+        self._maybe_fail()
+        if id not in self.payments:
+            raise ProviderError("not_found", "No such payment.")
+        return self.payments[id]
+
+    def capture_payment(self, id, *, amount, currency):
+        self._maybe_fail()
+        self.captured.append((id, amount, currency))
+        payment = replace(self.payments[id], status="captured")
+        self._store_payment(payment)
+        return payment
+
+    def create_order(self, *, amount, currency, receipt, notes):
+        self._maybe_fail()
+        order = ProviderOrder(
+            id=self._next("order"), amount=amount, currency=currency,
+            status="created", receipt=receipt, created_at=timezone.now(),
+            raw={"notes": notes},
+        )
+        self.orders[order.id] = order
+        self.orders_created.append({
+            "id": order.id, "amount": amount, "currency": currency,
+            "receipt": receipt, "notes": notes,
+        })
+        return order
+
+    def fetch_order(self, id):
+        self._maybe_fail()
+        return self.orders[id]
+
+    def fetch_order_payments(self, id):
+        self._maybe_fail()
+        return list(self.order_payments.get(id, []))
+
+    def verify_order_payment(self, **kwargs):
+        return self.configured and self.real.verify_order_payment(**kwargs)
+
+    def order_checkout_options(self, order, **kwargs):
+        return self.real.order_checkout_options(order, **kwargs)
 
     def verify_checkout(self, **kwargs):
         return self.configured and self.real.verify_checkout(**kwargs)
@@ -155,6 +210,31 @@ class FakeProvider(PaymentProvider):
 
     def set_state(self, sub_id, status, **fields):
         self.remote[sub_id] = replace(self.remote[sub_id], status=status, **fields)
+
+    def _store_payment(self, payment):
+        self.payments[payment.id] = payment
+        if payment.order_id:
+            others = [
+                p for p in self.order_payments.get(payment.order_id, [])
+                if p.id != payment.id
+            ]
+            self.order_payments[payment.order_id] = others + [payment]
+
+    def pay_order(self, order_id, pay_id="pay_order0001", status="captured",
+                  **fields):
+        """A payment against one order, as Razorpay would record it. A
+        captured one marks the order paid."""
+        order = self.orders[order_id]
+        payment = remote_payment(
+            pay_id, None, fields.pop("amount", order.amount), status=status,
+            order_id=order_id, **fields,
+        )
+        self._store_payment(payment)
+        if status == "captured":
+            self.orders[order_id] = replace(order, status="paid")
+        elif order.status == "created":
+            self.orders[order_id] = replace(order, status="attempted")
+        return payment
 
 
 class PaymentsTestBase(BillingTestBase):

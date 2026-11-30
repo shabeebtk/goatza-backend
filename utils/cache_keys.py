@@ -231,12 +231,14 @@ class CacheKeys:
     @staticmethod
     def billing_catalog():
         """
-        The whole plan catalog (features, plans, plan values, prices, the three
+        The whole plan catalog (features, plans, plan values, prices, the
         launch switches) as ONE entry, so every lookup in a request reads the
         same moment. Cleared by apps.billing.signals on every change to it.
-        The version is bumped when the entry's shape changes.
+        The version is bumped when the entry's shape changes: v2 added each
+        plan's kind and monthly_credits and the credits / boosts switches
+        (Phase 4A), and a v1 entry an older deploy wrote is never read.
         """
-        return "billing:catalog:v1"
+        return "billing:catalog:v2"
 
     @staticmethod
     def billing_account(kind, account_id):
@@ -247,7 +249,37 @@ class CacheKeys:
         """
         return f"billing:acct:{kind}:{account_id}"
 
+    # ── Boosts (apps/boosts) ─────────────────────────────────────
+
+    @staticmethod
+    def boosts_active():
+        """
+        The active boosts the Promoted slots choose from (id, type, target,
+        account, audience, ends_at), for 60 seconds. Never cleared: a boost
+        that ended a minute ago is refused again by its ends_at and by the
+        target check, and a new one waits a minute at most.
+        """
+        return "boosts:active:v1"
+
+    @staticmethod
+    def boost_served_total(viewer_key, day):
+        """Promoted items one viewer was served on one IST day (cap 12)."""
+        return f"boosts:served:{viewer_key}:{day}"
+
+    @staticmethod
+    def boost_served(viewer_key, day, boost_id):
+        """Times one viewer was served one boost on one IST day (cap 3)."""
+        return f"boosts:served:{viewer_key}:{day}:{boost_id}"
+
+    @staticmethod
+    def boost_paced(boost_id, day):
+        """Times one boost was served to anyone on one IST day (the pacing)."""
+        return f"boosts:paced:{boost_id}:{day}"
+
     @staticmethod
     def billing_public_plans():
-        """GET /public/billing/plans. Cleared with billing_catalog."""
-        return "billing:public_plans:v1"
+        """
+        GET /public/billing/plans. Cleared with billing_catalog. v2 with the
+        catalog's v2: an older deploy's entry could list credits plans.
+        """
+        return "billing:public_plans:v2"

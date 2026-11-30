@@ -1,0 +1,24 @@
+{% extends "emails/base.html" %}
+{% comment %}
+A credit pack was paid (apps/credits purchase_service.complete_purchase, once,
+after commit). A RECEIPT, never a tax invoice: the seller is not
+GST-registered. No card or UPI detail beyond the already-masked method_detail.
+
+Context: amount, credits, description, receipt_number, paid_on,
+method_detail, lasts_until, receipt_url, receipt_not_invoice,
+prices_include_tax, billing_url, footer_text, seller_name, support_email.
+{% endcomment %}
+{% block preheader %}We received {{ amount }} for {{ credits }}. Receipt {{ receipt_number }}.{% endblock %}
+{% block content %}<div style="margin:0 0 12px 0;font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:26px;color:#111111;line-height:1.15;">Payment received</div><p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#555555;line-height:1.65;">Thanks. We received <b style='color:#111111;'>{{ amount }}</b> for <b style='color:#111111;'>{{ credits }}</b>.{% if lasts_until %} Your credits last until <b style='color:#111111;'>{{ lasts_until }}</b>.{% endif %}</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:6px 0 16px 0;">
+  <tr><td style="border:1px solid #e4eae4;border-radius:12px;padding:15px 16px;">
+    <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;letter-spacing:0.6px;">RECEIPT</div>
+    <div style="font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:15px;color:#111111;line-height:1.3;margin-top:2px;">{{ receipt_number }}</div>
+    <div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#555555;margin-top:8px;">{{ description }}</div>
+    <div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#555555;margin-top:3px;">Date: {{ paid_on }}</div>
+    {% if method_detail %}<div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#555555;margin-top:3px;">Paid with: {{ method_detail }}</div>{% endif %}
+    <div style="font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:15px;color:#111111;margin-top:8px;">{{ amount }}</div>
+  </td></tr></table><table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 12px 0;">
+  <tr><td style="background-color:#00B562;border-radius:10px;">
+    <a href="{{ receipt_url }}" style="display:inline-block;padding:13px 28px;font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:15px;color:#ffffff;text-decoration:none;letter-spacing:0.4px;">View receipt</a>
+  </td></tr></table><p style="margin:0 0 6px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#666666;line-height:1.65;">{{ prices_include_tax }} {{ receipt_not_invoice }} Credits have no cash value and can't be refunded or transferred. Paid to {{ seller_name }}. Questions? <a href="mailto:{{ support_email }}" style="color:#666666;">{{ support_email }}</a></p>{% endblock %}
+{% block footer_reason %}{{ footer_text }} <a href="{{ billing_url }}" style="color:#7a9480;text-decoration:none;font-weight:bold;">Billing</a>{% endblock %}

@@ -213,8 +213,10 @@ class PlanAdminTests(AdminTestBase):
         response = self.client.get(self.url("plan", "change", self.pro.pk))
         self.assertContains(response, "Squads")
         self.assertContains(response, "Limit (squads)")
-        # A feature still "Soon" (enquiry tools launched in Phase 3B).
-        self.assertContains(response, "Boost credits every month (soon)")
+        # Nothing is "Soon" any more: monthly credits launched with boosts
+        # (billing 0010), enquiry tools in Phase 3B.
+        self.assertContains(response, "Boost credits every month")
+        self.assertNotContains(response, "Boost credits every month (soon)")
         self.assertContains(response, "Enquiry export + reminders")
         self.assertNotContains(response, "Enquiry export + reminders (soon)")
         self.assertContains(response, "₹999.00")

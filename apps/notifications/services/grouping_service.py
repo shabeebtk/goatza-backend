@@ -10,9 +10,12 @@ from apps.notifications.services.notification_service import (
     RECRUITMENT_STATUS_COPY,
     RECRUITMENT_STATUS_COPY_DEFAULT,
     SQUAD_TYPES,
+    boost_ended_copy,
+    boost_stopped_list_text,
     enquiry_copy,
     enquiry_follow_up_copy,
     org_member_copy,
+    promoted_trial_copy,
     squad_copy,
     trial_digest_copy,
     trial_match_copy,
@@ -267,6 +270,23 @@ class NotificationGroupingService:
                 data or {}, names[0] if names else "A club"
             )
             return f"{title} · {body}"
+
+        if notification_type == "promoted_trial":
+            # One line, the push's halves joined; "Promoted" is in the body:
+            # "Trial near you — U17 Trial · Kochi FC · Promoted · 12 km".
+            title, body = promoted_trial_copy(
+                data or {}, names[0] if names else "A club"
+            )
+            return f"{title} · {body}"
+
+        if notification_type == "boost_ended":
+            title, body = boost_ended_copy(data or {})
+            return f"{title} · {body}"
+
+        if notification_type == "boost_stopped":
+            # "{boost title} · {reason} {n} credits are back in your
+            # wallet.": the push body, so the row says WHICH boost.
+            return boost_stopped_list_text(data or {})
 
         if notification_type == "trial_digest":
             # Platform-voiced, like publication_failed: no actor, no names.

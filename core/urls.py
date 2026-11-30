@@ -18,6 +18,7 @@ from django.contrib import admin
 from django.urls import path, include
 
 from core.views.health_views import healthz
+from apps.boosts.views.boost_views import BoostsAPIView
 from apps.profileviews.views.profile_view_views import ProfileViewListAPIView
 
 urlpatterns = [
@@ -80,6 +81,10 @@ urlpatterns = [
     # trailing slash: `/profile-views?days=` would otherwise be a 301 to
     # `/profile-views/`, and a redirect answer to a CORS preflight fails the
     # request outright.
+    # Boosts (apps/boosts): the bare /boosts is the list and the start, for
+    # the same reason as /profile-views below.
+    path('boosts', BoostsAPIView.as_view()),
+    path('boosts/', include('apps.boosts.urls')),
     path('profile-views', ProfileViewListAPIView.as_view()),
     path('profile-views/', include('apps.profileviews.urls')),
 
