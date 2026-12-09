@@ -8,6 +8,11 @@ Badges: admin data over a registry of counters (``apps/badges/counters.py``).
     never lowered or deleted (``BadgeService`` is their only writer).
   * ``BadgeSettings`` holds the player's profile switch, created lazily: no
     row reads as shown.
+  * A CHALLENGE is Goatza's goal with dates: a windowable counter, a target
+    and a window of the player's local dates. Players join (``ChallengeEntry``);
+    everyone who reaches the target inside the window completes it and earns
+    its badge (made from the challenge by ``ChallengeService.sync_badge``).
+    Nobody is ranked. A completed entry is kept for good.
 
 Every model's ``save()`` runs ``full_clean()`` (``CleanOnSave``), so a shell
 edit is held to the admin form's rules. ``clean()`` raises plain sentences
@@ -32,6 +37,12 @@ TIER_RANK = {tier: rank for rank, tier in enumerate(TIERS)}
 TIER_CHOICES = [(BRONZE, "Bronze"), (SILVER, "Silver"), (GOLD, "Gold")]
 
 THRESHOLD_MAX = 10_000_000
+
+NAME_MAX = 40             # a badge made in the admin
+CHALLENGE_NAME_MAX = 60   # a challenge, and the badge made from it
+CHALLENGE_TARGET_MAX = 1_000_000
+CHALLENGE_MAX_DAYS = 92
+CHALLENGE_BADGE_PREFIX = "challenge_"
 
 
 class CleanOnSave(models.Model):
@@ -61,10 +72,12 @@ class Badge(CleanOnSave, BaseUUIDModel):
     """
 
     key = models.SlugField(
-        max_length=40, unique=True,
+        max_length=70, unique=True,
         help_text="Stable id the app uses. Can't be changed once saved.",
     )
-    name = models.CharField(max_length=40)
+    # 40 for a badge made in the admin (clean()); 60 for a challenge's badge,
+    # which carries the challenge's name.
+    name = models.CharField(max_length=CHALLENGE_NAME_MAX)
     description = models.CharField(
         max_length=140, help_text="What it counts, e.g. “Sessions logged”."
     )
@@ -97,10 +110,16 @@ class Badge(CleanOnSave, BaseUUIDModel):
         counter = counters.COUNTERS.get(self.counter)
         return counter.area if counter is not None else ""
 
+    @property
+    def is_challenge_badge(self) -> bool:
+        """Made from a challenge (``ChallengeService.sync_badge``), never by hand."""
+        return self.counter == counters.CHALLENGE_COMPLETED
+
     def clean(self):
         name = (self.name or "").strip()
-        if len(name) < 2 or len(name) > 40:
-            raise ValidationError("The name must be 2–40 characters.")
+        limit = CHALLENGE_NAME_MAX if self.is_challenge_badge else NAME_MAX
+        if len(name) < 2 or len(name) > limit:
+            raise ValidationError(f"The name must be 2–{limit} characters.")
 
         if not self._state.adding and self.pk:
             stored = Badge.objects.filter(pk=self.pk).values_list("key", flat=True).first()
@@ -240,3 +259,128 @@ class BadgeSettings(CleanOnSave, BaseUUIDModel):
 
     def __str__(self):
         return f"Badge settings - {self.user_id}"
+
+
+class Challenge(CleanOnSave, BaseUUIDModel):
+    """
+    A Goatza goal with dates: ``counter`` ≥ ``target`` between ``starts_on``
+    and ``ends_on``, the player's LOCAL dates (the session's ``local_date``),
+    both ends inclusive. Players join; everyone who reaches the target inside
+    the window completes it and earns ``badge``. Nobody is ranked anywhere.
+
+    ``counter`` must be windowable (``counters.COUNTERS``); ``param`` follows
+    the badge rules. ``sports`` empty = every sport (the training "covers"
+    rule). ``badge`` is the reward, made and kept in step by
+    ``ChallengeService.sync_badge`` (the admin's save, the seed): never by
+    hand. ``slug`` can't change once saved (the badge's key is built from it).
+    """
+
+    slug = models.SlugField(
+        max_length=60, unique=True,
+        help_text="Stable id in links, e.g. january-kickoff. Can't be changed once saved.",
+    )
+    name = models.CharField(max_length=CHALLENGE_NAME_MAX)
+    description = models.CharField(max_length=500, blank=True)
+    icon = models.CharField(max_length=60, help_text="An Iconify name, e.g. mdi:rocket-launch-outline")
+    counter = models.CharField(max_length=40, help_text="What is counted inside the dates (from code).")
+    param = models.CharField(
+        max_length=60, blank=True,
+        help_text="Only for a counter that needs one (a training category key).",
+    )
+    target = models.PositiveIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(CHALLENGE_TARGET_MAX)]
+    )
+    unit = models.CharField(max_length=30, help_text="Plural, e.g. “sessions”.")
+    unit_singular = models.CharField(max_length=30, help_text="Singular, e.g. “session”.")
+    starts_on = models.DateField(help_text="The first day, in the player's own time zone.")
+    ends_on = models.DateField(help_text="The last day (included). At most 92 days in all.")
+    sports = models.ManyToManyField(
+        Sport, blank=True, related_name="challenges",
+        help_text="Empty = every sport.",
+    )
+    is_published = models.BooleanField(default=False)
+    order = models.IntegerField(default=0)
+    badge = models.OneToOneField(
+        Badge, null=True, blank=True, on_delete=models.PROTECT, related_name="challenge",
+        help_text="The reward. Made for you when the challenge is saved.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "challenges"
+        ordering = ["order", "starts_on"]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def badge_key(self) -> str:
+        return f"{CHALLENGE_BADGE_PREFIX}{self.slug}"
+
+    def clean(self):
+        name = (self.name or "").strip()
+        if len(name) < 2 or len(name) > CHALLENGE_NAME_MAX:
+            raise ValidationError(f"The name must be 2–{CHALLENGE_NAME_MAX} characters.")
+
+        if not self._state.adding and self.pk:
+            stored = Challenge.objects.filter(pk=self.pk).values_list("slug", flat=True).first()
+            if stored is not None and stored != self.slug:
+                raise ValidationError("A challenge's slug can't be changed.")
+
+        counter = counters.COUNTERS.get(self.counter)
+        if counter is None:
+            raise ValidationError("Choose a counter from the list.")
+        if not counter.windowable:
+            raise ValidationError(
+                f"The counter “{self.counter}” can't be counted between dates. "
+                "Choose one from the list."
+            )
+        param = (self.param or "").strip()
+        if counter.needs_param and not param:
+            raise ValidationError(f"The counter “{self.counter}” needs a param.")
+        if not counter.needs_param and param:
+            raise ValidationError(f"The counter “{self.counter}” takes no param.")
+        if param and counter.check_param is not None:
+            problem = counter.check_param(param)
+            if problem:
+                raise ValidationError(problem)
+
+        if self.starts_on and self.ends_on:
+            if self.ends_on < self.starts_on:
+                raise ValidationError("The end date can't be before the start date.")
+            if (self.ends_on - self.starts_on).days + 1 > CHALLENGE_MAX_DAYS:
+                raise ValidationError(f"A challenge runs at most {CHALLENGE_MAX_DAYS} days.")
+
+
+class ChallengeEntry(CleanOnSave, BaseUUIDModel):
+    """
+    A player in a challenge. Written ONLY by ``ChallengeService`` (join,
+    leave, evaluate), under the player's lock (so the unique check is the
+    database's). ``completed_at`` is set once, when the value first reaches
+    the target, with ``value_at_completion``; it is never cleared (deleted
+    sessions change nothing), and a completed entry can't be left.
+    """
+
+    CLEAN_UNIQUE = False
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="challenge_entries"
+    )
+    challenge = models.ForeignKey(Challenge, on_delete=models.CASCADE, related_name="entries")
+    joined_at = models.DateTimeField()
+    completed_at = models.DateTimeField(null=True, blank=True)
+    value_at_completion = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        db_table = "challenge_entries"
+        verbose_name_plural = "challenge entries"
+        constraints = [
+            models.UniqueConstraint(fields=["user", "challenge"], name="challenge_entry_unique"),
+        ]
+        indexes = [
+            models.Index(fields=["user", "completed_at"], name="challenge_entry_done_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.user_id} · {self.challenge_id}"

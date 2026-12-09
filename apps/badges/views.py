@@ -8,14 +8,21 @@ actor gets 403 ``switch_to_personal``, a coach, scout or org_user 403
 signed-in actor. Every refusal is ``{code, message}`` in ``data`` with field
 errors in ``errors[field]``.
 
-Writes (POST / PATCH) draw from ``badges_writes``, 120/hour per user.
+Writes (POST / PATCH) draw from ``badges_writes``, 120/hour per user: the
+challenge join and leave included.
 """
 
 from rest_framework.exceptions import NotFound, PermissionDenied, Throttled
 
 from apps.badges.errors import BadgesError
 from apps.badges.selectors.badge_selectors import me_payload, profile_payload
+from apps.badges.selectors.challenge_selectors import (
+    challenge_answer,
+    challenge_payload,
+    challenges_payload,
+)
 from apps.badges.services.badge_service import BadgeService
+from apps.badges.services.challenge_service import ChallengeService
 from apps.badges.throttles import BadgeWriteThrottle
 from apps.training.errors import TrainingError
 from apps.training.services.access import require_player
@@ -107,3 +114,51 @@ class UserBadgesAPIView(BadgesBaseView):
 
     def get(self, request, username):
         return response_data(success=True, data=profile_payload(request.actor, username))
+
+
+# ---------------------------------------------------------------------------
+# challenges
+# ---------------------------------------------------------------------------
+
+class ChallengesAPIView(BadgesBaseView):
+    """GET /badges/challenges → {active, upcoming, past} (ChallengeViews)."""
+
+    def get(self, request):
+        user = require_player(request.actor)
+        return response_data(success=True, data=challenges_payload(user))
+
+
+class ChallengeDetailAPIView(BadgesBaseView):
+    """GET /badges/challenges/<slug> → ChallengeView (or the one not_found)."""
+
+    def get(self, request, slug):
+        user = require_player(request.actor)
+        return response_data(success=True, data=challenge_payload(user, slug))
+
+
+class ChallengeJoinAPIView(BadgesBaseView):
+    """
+    POST /badges/challenges/<slug>/join → {challenge, new_badges}. Joining
+    twice is the same entry; a player already past the target completes it
+    at once, and its badge is in ``new_badges``.
+    """
+
+    def post(self, request, slug):
+        user = require_player(request.actor)
+        challenge, new_badges = ChallengeService.join(user, slug)
+        return response_data(
+            success=True, message="Joined",
+            data={"challenge": challenge_answer(user, challenge), "new_badges": new_badges},
+        )
+
+
+class ChallengeLeaveAPIView(BadgesBaseView):
+    """POST /badges/challenges/<slug>/leave → {challenge}. A completed one can't be left."""
+
+    def post(self, request, slug):
+        user = require_player(request.actor)
+        challenge = ChallengeService.leave(user, slug)
+        return response_data(
+            success=True, message="Left",
+            data={"challenge": challenge_answer(user, challenge)},
+        )

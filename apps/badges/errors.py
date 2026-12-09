@@ -8,7 +8,9 @@ human sentence it can show (the training shape).
 The codes are a contract with the frontend. Add one; never rename one.
 
 ``not_found`` on the profile read is ONE answer for every refusal and never
-says which.
+says which. A challenge's ``not_found`` is one answer too: no such slug,
+unpublished, outside the player's sports, over (to join), or ended and never
+joined (to read).
 """
 
 
@@ -24,6 +26,8 @@ class BadgesError(Exception):
 
 
 BADGES_NOT_FOUND_MESSAGE = "Badges not found"
+CHALLENGE_NOT_FOUND_MESSAGE = "This challenge isn't available."
+CHALLENGE_COMPLETED_MESSAGE = "You've completed this challenge."
 MAX_SEEN_KEYS = 100
 
 
@@ -33,3 +37,7 @@ def invalid(message, field=None):
 
 def not_found(message=BADGES_NOT_FOUND_MESSAGE):
     return BadgesError("not_found", message, status_code=404)
+
+
+def challenge_not_found():
+    return not_found(CHALLENGE_NOT_FOUND_MESSAGE)

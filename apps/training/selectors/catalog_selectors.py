@@ -134,7 +134,12 @@ def home_payload(user) -> dict:
     GET /training/home. Never creates a settings row. ``program`` is the
     active program's summary + its current day's routine (or null);
     ``programs_suggested`` (≤ 4 ProgramItems) only when there is none.
+    ``challenge`` is a ChallengeView or null (the badges selector, imported
+    here: training never imports badges at module level; a failure there
+    reads as null and never breaks the home).
     """
+    from apps.badges.selectors.challenge_selectors import home_challenge_safely
+
     settings = (
         TrainingSettings.objects.filter(user=user)
         .prefetch_related("goals").first()
@@ -147,4 +152,5 @@ def home_payload(user) -> dict:
         "mine": mine_recent(user),
         "suggested": suggested(user, settings, sport_ids),
         **home_programs(user, settings, sport_ids),
+        "challenge": home_challenge_safely(user, sport_ids),
     }

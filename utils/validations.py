@@ -100,7 +100,7 @@ RESERVED_USERNAMES = frozenset({
     "highlights", "home", "join", "matches", "messages", "notifications",
     "organization", "posts", "r", "recruitments", "safety", "scouting",
     "search", "org-invite", "squad-invite", "install", "training",
-    "badges",
+    "badges", "challenges",
 
     # ── pre-existing entries (kept) ───────────────────────────
     "admin", "root", "support", "help", "api", "system",

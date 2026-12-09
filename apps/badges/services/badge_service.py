@@ -9,7 +9,8 @@ THE RULES.
     sport), and only those on the given ``counters`` when a list is passed.
   * In ONE transaction under the player's lock (``lock_user``, the training
     lock), so two evaluations never race: the second waits, then reads the
-    first one's rows. Each (counter, param) is computed once per call.
+    first one's rows. Each (counter, param) is computed once per call, and
+    every challenge's badge together in one query (``batch_values``).
   * A badge's tier is the highest whose threshold ≤ the value. When that
     beats the stored tier (or there is no row) the row is created or raised:
     every tier reached now is stamped now in ``tiers_earned`` (earlier ones
@@ -123,7 +124,9 @@ class BadgeService:
                 row.badge_id: row
                 for row in UserBadge.objects.filter(user=locked, badge__in=badges)
             }
-            values = {}
+            values = counter_registry.batch_values(
+                locked, {(badge.counter, badge.param) for badge in badges}
+            )
             now = timezone.now()
             stamp = now.isoformat()
 

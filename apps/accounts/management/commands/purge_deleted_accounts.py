@@ -47,7 +47,9 @@ WHAT HAPPENS TO A USER'S DATA — the three buckets, and why each is what it is:
   the programs themselves are Goatza's and never touched —,
   streaks.ActivityStreak): a private log nobody else reads; and their
   badges (badges.UserBadge, badges.BadgeSettings: the badge definitions are
-  Goatza's and never touched). None of
+  Goatza's and never touched); and their challenge entries
+  (badges.ChallengeEntry: the challenges and their badges are Goatza's and
+  never touched; nobody is ranked, so no one else's view changes). None of
   these mean anything once the person is gone, and a follow edge pointing at a
   tombstone would keep inflating somebody else's follower count. A view they
   made acting for an organization stays: that view is the club's.
@@ -111,7 +113,7 @@ from apps.profileviews.models import ProfileView, ProfileViewSettings
 from apps.pwa.models import AppInstall
 from apps.recruitments.models import TrialAlert, TrialAlertSettings
 from apps.scouting.models import Watchlist, WatchlistEntry
-from apps.badges.models import BadgeSettings, UserBadge
+from apps.badges.models import BadgeSettings, ChallengeEntry, UserBadge
 from apps.streaks.models import ActivityStreak
 from apps.training.models import (
     Exercise,
@@ -264,7 +266,8 @@ class Command(BaseCommand):
                 f"program_enrollments={counts['program_enrollments']} "
                 f"activity_streaks={counts['activity_streaks']} "
                 f"user_badges={counts['user_badges']} "
-                f"badge_settings={counts['badge_settings']}"
+                f"badge_settings={counts['badge_settings']} "
+                f"challenge_entries={counts['challenge_entries']}"
             )
             self.stdout.write(f"  purged {user.id}")
 
@@ -452,6 +455,11 @@ class Command(BaseCommand):
         counts["user_badges"] = UserBadge.objects.filter(user=user).delete()[0]
         counts["badge_settings"] = (
             BadgeSettings.objects.filter(user=user).delete()[0]
+        )
+        # The challenges they joined. The challenges and their badges are
+        # Goatza's and never touched (a participant count just drops by one).
+        counts["challenge_entries"] = (
+            ChallengeEntry.objects.filter(user=user).delete()[0]
         )
 
         # OTPs live in the cache, not in a table (utils.otp_validation), so

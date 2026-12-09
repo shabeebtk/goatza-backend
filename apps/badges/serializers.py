@@ -72,3 +72,71 @@ def earned_item(badge, row) -> dict:
         "tier": row.tier,
         "earned_at": current_earned_at(row),
     }
+
+
+# ---------------------------------------------------------------------------
+# challenges
+# ---------------------------------------------------------------------------
+
+def reward_badge(challenge):
+    """``{key, name, icon, tier}`` of the challenge's reward (its top tier), or None."""
+    badge = challenge.badge
+    if badge is None:
+        return None
+    tiers = ordered_tiers(badge)
+    return {
+        "key": badge.key,
+        "name": badge.name,
+        "icon": badge.icon,
+        "tier": tiers[-1].tier if tiers else None,
+    }
+
+
+def challenge_view(challenge, *, today, entry=None, value=None, participants=0) -> dict:
+    """
+    ChallengeView. ``days_left`` while live (0 on the last day), else null;
+    ``starts_in_days`` before it starts, else null. ``value`` only when
+    joined (the caller computes it).
+    """
+    started = challenge.starts_on <= today
+    live = started and today <= challenge.ends_on
+    joined = entry is not None
+    return {
+        "id": str(challenge.id),
+        "slug": challenge.slug,
+        "name": challenge.name,
+        "description": challenge.description,
+        "icon": challenge.icon,
+        "starts_on": challenge.starts_on.isoformat(),
+        "ends_on": challenge.ends_on.isoformat(),
+        "days_left": (challenge.ends_on - today).days if live else None,
+        "starts_in_days": (challenge.starts_on - today).days if not started else None,
+        "target": challenge.target,
+        "unit": challenge.unit,
+        "unit_singular": challenge.unit_singular,
+        "participants": int(participants or 0),
+        "joined": joined,
+        "joined_at": entry.joined_at.isoformat() if joined else None,
+        "value": value if joined else None,
+        "completed_at": (
+            entry.completed_at.isoformat() if joined and entry.completed_at else None
+        ),
+        "badge": reward_badge(challenge),
+    }
+
+
+def session_challenge(challenge, *, entry, value, completed_now) -> dict:
+    """One row of a session answer's ``challenges``."""
+    return {
+        "id": str(challenge.id),
+        "slug": challenge.slug,
+        "name": challenge.name,
+        "icon": challenge.icon,
+        "value": value,
+        "target": challenge.target,
+        "unit": challenge.unit,
+        "unit_singular": challenge.unit_singular,
+        "ends_on": challenge.ends_on.isoformat(),
+        "completed": entry.completed_at is not None,
+        "completed_now": bool(completed_now),
+    }

@@ -4,13 +4,17 @@ Badge reads. They NEVER write and NEVER evaluate: earning happens on writes
 
 The badges a player sees, here and on their profile, are the same set: the
 active badges covering any of their sports (``badges_for``), by area (the
-order of ``AREAS``) then ``order``.
+order of ``AREAS``) then ``order``. One exception, on /badges/me: a
+challenge's badge is listed only when EARNED, or while its challenge is
+published and active or upcoming (it covers their sports: the badge carries
+the challenge's sports). Old unearned challenge badges never clutter the
+page, and the "challenges" area appears only when it has a badge to show.
 """
 
 from apps.accounts.models import User
 from apps.badges import counters as counter_registry
 from apps.badges.errors import not_found
-from apps.badges.models import TIER_RANK, UserBadge
+from apps.badges.models import TIER_RANK, Challenge, UserBadge
 from apps.badges.serializers import badge_view, current_earned_at, earned_item
 from apps.badges.services.badge_service import BadgeService, badges_for
 from apps.moderation.services.block_services import BlockService
@@ -32,15 +36,37 @@ def _rows_of(user, badges) -> dict:
     }
 
 
+def _without_closed_challenges(user, badges, rows) -> list:
+    """Drop the challenge badges not earned whose challenge isn't open (see the docstring)."""
+    unearned = [badge for badge in badges if badge.is_challenge_badge and badge.id not in rows]
+    if not unearned:
+        return badges
+    from apps.badges.services.challenge_service import today_for, upcoming_until
+
+    today = today_for(user)
+    open_ids = set(
+        Challenge.objects.filter(
+            badge__in=unearned, is_published=True,
+            ends_on__gte=today, starts_on__lte=upcoming_until(today),
+        ).values_list("badge_id", flat=True)
+    )
+    hidden = {badge.id for badge in unearned if badge.id not in open_ids}
+    return [badge for badge in badges if badge.id not in hidden]
+
+
 def me_payload(user) -> dict:
     """
     GET /badges/me. ``value`` is live: one query per distinct (counter,
-    param), whatever the number of badges on it.
+    param), whatever the number of badges on it, and one for every
+    challenge's badge together (``counters.batch_values``).
     """
     badges = _sorted(badges_for(user))
     rows = _rows_of(user, badges) if badges else {}
+    badges = _without_closed_challenges(user, badges, rows)
 
-    values = {}
+    values = counter_registry.batch_values(
+        user, {(badge.counter, badge.param) for badge in badges}
+    )
     for badge in badges:
         key = (badge.counter, badge.param)
         if key not in values:

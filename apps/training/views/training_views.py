@@ -108,7 +108,7 @@ class CatalogAPIView(TrainingBaseView):
 
 
 class HomeAPIView(TrainingBaseView):
-    """GET /training/home → {onboarded, streak, recent, mine, suggested, program, programs_suggested}"""
+    """GET /training/home → {onboarded, streak, recent, mine, suggested, program, programs_suggested, challenge}"""
 
     def get(self, request):
         user = require_player(request.actor)
@@ -294,13 +294,32 @@ def _new_badges(user, counters=None) -> list:
     return BadgeService.evaluate_safely(user, counters=counters)
 
 
+def _after_session_save(user):
+    """
+    ``(new_badges, challenges)`` for a session save, AFTER the service's
+    transaction. Challenges first (a completed one earns its badge in the
+    same request), then the badges; the two ``new_badges`` lists merged once
+    per key. ``challenges`` = their joined challenges live today, after this
+    save (``completed_now`` only on the save that completed one). Neither
+    ever breaks the save: both run through their ``*_safely``. Imported
+    here: training never imports badges at module level.
+    """
+    from apps.badges.selectors.challenge_selectors import session_challenges_safely
+    from apps.badges.services.challenge_service import ChallengeService, merge_new_badges
+
+    results, challenge_badges = ChallengeService.evaluate_safely(user)
+    new_badges = merge_new_badges(challenge_badges, _new_badges(user))
+    return new_badges, session_challenges_safely(user, results)
+
+
 class SessionsAPIView(TrainingBaseView):
     """
     GET  /training/sessions?cursor= → {results, next_cursor, history_limit}
     POST /training/sessions → 201 {session, new_pbs, streak, new_badges,
-         program}; the same ``client_id`` again → 200 with the stored
-         session, ``new_pbs: []``, ``new_badges: []`` and ``program: null``
-         (the first answer had them, and the day is already recorded).
+         program, challenges}; the same ``client_id`` again → 200 with the
+         stored session, ``new_pbs: []``, ``new_badges: []``, ``program:
+         null`` and ``challenges: []`` (the first answer had them, and the
+         day is already recorded).
 
     ``program_day_id`` (optional) names the program day this session did:
     ``program`` is the program summary when it was the player's current day
@@ -318,7 +337,7 @@ class SessionsAPIView(TrainingBaseView):
     def post(self, request):
         session, new_pbs, created, program = SessionService.create(request.actor, _body(request))
         user = session.user
-        new_badges = _new_badges(user) if created else []
+        new_badges, challenges = _after_session_save(user) if created else ([], [])
         return response_data(
             success=True,
             message="Saved" if created else "Already saved",
@@ -328,13 +347,18 @@ class SessionsAPIView(TrainingBaseView):
                 "streak": StreakService.payload(user),
                 "new_badges": new_badges,
                 "program": program,
+                "challenges": challenges,
             },
             status_code=201 if created else 200,
         )
 
 
 class SessionDetailAPIView(TrainingBaseView):
-    """GET /training/sessions/<id> (locked outside the window) · PATCH → {session, streak, new_badges}"""
+    """
+    GET /training/sessions/<id> (locked outside the window) · PATCH →
+    {session, streak, new_badges, challenges} (an edit can complete a
+    challenge too).
+    """
 
     def get(self, request, session_id):
         user = require_player(request.actor)
@@ -346,7 +370,7 @@ class SessionDetailAPIView(TrainingBaseView):
     def patch(self, request, session_id):
         session = SessionService.update(request.actor, session_id, _body(request))
         user = session.user
-        new_badges = _new_badges(user)
+        new_badges, challenges = _after_session_save(user)
         return response_data(
             success=True,
             message="Saved",
@@ -354,6 +378,7 @@ class SessionDetailAPIView(TrainingBaseView):
                 "session": _session_answer(user, session.id),
                 "streak": StreakService.payload(user),
                 "new_badges": new_badges,
+                "challenges": challenges,
             },
         )
 
