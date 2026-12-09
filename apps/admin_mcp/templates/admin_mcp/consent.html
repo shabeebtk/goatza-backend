@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Allow {{ client_name }} · Goatza {{ env }}</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f6f4; --card:#fff; --ink:#16181d; --muted:#5b616e; --line:#dcdfe4;
+          --accent:#16181d; --accent-ink:#fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111317; --card:#1b1e24; --ink:#eef0f3; --muted:#a3a9b5; --line:#2c313a; --accent:#eef0f3; --accent-ink:#111317; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--ink);
+         font:16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         display:flex; align-items:center; justify-content:center; padding:20px; }
+  main { width:100%; max-width:420px; background:var(--card); border:1px solid var(--line);
+         border-radius:16px; padding:24px; }
+  .env { display:block; text-align:center; font-weight:800; letter-spacing:.08em; font-size:28px;
+         padding:12px; border-radius:12px; margin:0 0 20px; border:2px solid currentColor; }
+  .env-production { color:#c62828; }
+  .env-staging { color:#b26a00; }
+  .env-local { color:var(--muted); }
+  h1 { font-size:20px; line-height:1.35; margin:0 0 12px; }
+  p { margin:0 0 12px; color:var(--muted); }
+  dl { margin:0 0 20px; display:grid; grid-template-columns:auto 1fr; gap:6px 12px; font-size:15px; }
+  dt { color:var(--muted); }
+  dd { margin:0; word-break:break-all; }
+  .actions { display:flex; gap:12px; }
+  button { flex:1; min-height:48px; border-radius:12px; font:inherit; font-weight:600; cursor:pointer;
+           border:1px solid var(--line); background:transparent; color:var(--ink); }
+  button.allow { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  button:focus-visible { outline:3px solid #4c8dff; outline-offset:2px; }
+</style>
+</head>
+<body>
+<main>
+  <strong class="env env-{{ env_key }}">{{ env }}</strong>
+  <h1>{{ client_name }} wants to manage Goatza data as {{ username }}</h1>
+  <p>It will be able to read the {{ env }} database and, after showing you a preview, change it. Every call is recorded.</p>
+  <dl>
+    <dt>Returns to</dt><dd>{{ redirect_host }}</dd>
+    <dt>Database</dt><dd>{{ env }}</dd>
+  </dl>
+  <form method="post" action="{{ action }}">
+    {% csrf_token %}
+    <div class="actions">
+      <button type="submit" name="decision" value="deny">Deny</button>
+      <button type="submit" name="decision" value="allow" class="allow">Allow</button>
+    </div>
+  </form>
+</main>
+</body>
+</html>

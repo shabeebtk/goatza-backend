@@ -65,6 +65,37 @@ no worker): `python manage.py reconcile_subscriptions` every 30 minutes,
 
 Receipts are receipts, not tax invoices: the seller is not GST-registered.
 
+### Admin connector (`apps/admin_mcp`)
+
+The MCP endpoint at `/mcp` that Claude or ChatGPT connect to as a custom
+connector, signed in with a Django-admin login that has the
+`admin_mcp.use_admin_mcp` permission (superusers pass). Off by default:
+while `ADMIN_MCP_ENABLED` is off, `/mcp`, `/oauth/*` and
+`/.well-known/oauth-*` are plain 404s. "Admin connector" in `CLAUDE.md` has
+the full picture.
+
+| Var | Default | What |
+|---|---|---|
+| `ADMIN_MCP_ENABLED` | `False` | The kill switch. |
+| `ADMIN_MCP_PUBLIC_URL` | — | The exact URL people paste into the connector settings, e.g. `https://api.goatza.com/mcp`. Its origin is the OAuth issuer and every metadata URL is built from it, never from a request. Required when enabled (the app refuses to start without it); https only, except `http://localhost` / `http://127.0.0.1`. |
+| `ADMIN_MCP_ENV_LABEL` | `local` | `staging`, `production` or `local`. Shown on the consent page, in the server name and at the top of every tool result. |
+| `ADMIN_MCP_SCRIPT_TIMEOUT` | `45` | Seconds a script may run before it is stopped and rolled back. |
+| `ADMIN_MCP_STATEMENT_TIMEOUT` | `30` | Postgres `statement_timeout` (seconds) inside every query and script. |
+| `ADMIN_MCP_EXTRA_REDIRECT_HOSTS` | — | Comma-separated https hosts allowed as OAuth redirect hosts on top of claude.ai, claude.com, chatgpt.com and chat.openai.com. A refused registration names the URI to add. |
+| `ADMIN_MCP_TRIALS_ORGS` | — | Comma-separated org handles the `post_trials` tool may post as. |
+
+**Jobs** (each with a command for where there is no worker):
+
+- `admin_mcp.cleanup_oauth` daily 04:30 IST (`python manage.py
+  cleanup_oauth`) deletes expired sign-in codes and tokens whose refresh
+  expired more than 7 days ago.
+- `admin_mcp.sweep_inbox` daily 04:40 IST (`python manage.py
+  sweep_admin_inbox`) deletes media-inbox uploads left unused for 7 days
+  (objects and rows) and used rows older than 30 days.
+
+**Deploy:** `migrate` (admin_mcp 0001 + 0002), set the variables above, then
+grant the permission to the staff who will use it.
+
 ## Deployment
 
 Two Render services on this repo, plus Postgres and Redis.

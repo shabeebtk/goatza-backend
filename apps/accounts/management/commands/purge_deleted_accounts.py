@@ -49,7 +49,10 @@ WHAT HAPPENS TO A USER'S DATA — the three buckets, and why each is what it is:
   badges (badges.UserBadge, badges.BadgeSettings: the badge definitions are
   Goatza's and never touched); and their challenge entries
   (badges.ChallengeEntry: the challenges and their badges are Goatza's and
-  never touched; nobody is ranked, so no one else's view changes). None of
+  never touched; nobody is ranked, so no one else's view changes); and their
+  admin-connector sign-ins (admin_mcp.OAuthToken, admin_mcp.OAuthAuthCode: a
+  credential for a person who no longer exists — the audit log's
+  admin_mcp.Run rows stay, detached below). None of
   these mean anything once the person is gone, and a follow edge pointing at a
   tombstone would keep inflating somebody else's follower count. A view they
   made acting for an organization stays: that view is the club's.
@@ -68,7 +71,11 @@ WHAT HAPPENS TO A USER'S DATA — the three buckets, and why each is what it is:
 
   DETACH — app install rows (``pwa.AppInstall``). The device's install still
   counts, but it stops naming who used it. SET_NULL would do that on a hard
-  delete; this purge keeps the User row, so it clears the link itself.
+  delete; this purge keeps the User row, so it clears the link itself. The
+  same for the admin connector's audit log (``admin_mcp.Run``): every call
+  stays on record, no longer naming the staff account that made it; and for
+  what they added to it (``admin_mcp.InboxItem.uploaded_by``,
+  ``admin_mcp.SavedReport.created_by``), which is Goatza's, not theirs.
 
   BILLING, BEFORE THE TRANSACTION — every subscription their money is behind
   is stopped (``billing.services.account_closure``): their own cancelled now,
@@ -114,6 +121,7 @@ from apps.pwa.models import AppInstall
 from apps.recruitments.models import TrialAlert, TrialAlertSettings
 from apps.scouting.models import Watchlist, WatchlistEntry
 from apps.badges.models import BadgeSettings, ChallengeEntry, UserBadge
+from apps.admin_mcp.models import InboxItem, OAuthAuthCode, OAuthToken, Run, SavedReport
 from apps.streaks.models import ActivityStreak
 from apps.training.models import (
     Exercise,
@@ -246,6 +254,8 @@ class Command(BaseCommand):
                 f"fcm={counts['fcm']} posts_soft={counts['posts']} "
                 f"comments_soft={counts['comments']} "
                 f"app_installs={counts['app_installs']} "
+                f"admin_mcp_runs={counts['admin_mcp_runs']} "
+                f"admin_mcp_authored={counts['admin_mcp_authored']} "
                 f"featured={counts['featured']} "
                 f"enquiries={counts['enquiries']} "
                 f"profile_views={counts['profile_views']} "
@@ -267,7 +277,9 @@ class Command(BaseCommand):
                 f"activity_streaks={counts['activity_streaks']} "
                 f"user_badges={counts['user_badges']} "
                 f"badge_settings={counts['badge_settings']} "
-                f"challenge_entries={counts['challenge_entries']}"
+                f"challenge_entries={counts['challenge_entries']} "
+                f"admin_mcp_tokens={counts['admin_mcp_tokens']} "
+                f"admin_mcp_codes={counts['admin_mcp_codes']}"
             )
             self.stdout.write(f"  purged {user.id}")
 
@@ -461,6 +473,14 @@ class Command(BaseCommand):
         counts["challenge_entries"] = (
             ChallengeEntry.objects.filter(user=user).delete()[0]
         )
+        # Their admin-connector sign-ins (staff only). The audit log's Run
+        # rows stay: Run.user is SET_NULL.
+        counts["admin_mcp_tokens"] = (
+            OAuthToken.objects.filter(user=user).delete()[0]
+        )
+        counts["admin_mcp_codes"] = (
+            OAuthAuthCode.objects.filter(user=user).delete()[0]
+        )
 
         # OTPs live in the cache, not in a table (utils.otp_validation), so
         # "delete the OTP rows" is deleting these keys — before the email is
@@ -482,6 +502,11 @@ class Command(BaseCommand):
         # ── DETACH ─────────────────────────────────────────────────
         # The install stays counted; it just no longer names this person.
         counts["app_installs"] = AppInstall.objects.filter(user=user).update(user=None)
+        counts["admin_mcp_runs"] = Run.objects.filter(user=user).update(user=None)
+        counts["admin_mcp_authored"] = (
+            InboxItem.objects.filter(uploaded_by=user).update(uploaded_by=None)
+            + SavedReport.objects.filter(created_by=user).update(created_by=None)
+        )
 
         # ── ANONYMIZE ──────────────────────────────────────────────
         # The handle goes back to the shared namespace FIRST, while

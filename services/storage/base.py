@@ -52,6 +52,14 @@ class BaseStorageService:
                     cache_control: str):
         raise NotImplementedError
 
+    def copy_object(self, src_key: str, dst_key: str):
+        """
+        Copy ``src_key`` to ``dst_key`` in the same bucket. A server-side copy:
+        the bytes never pass through the app. The object's metadata
+        (Content-Type, Cache-Control) goes with it. Raises.
+        """
+        raise NotImplementedError
+
     def get_media_metadata(self, public_id: str, media_type: str) -> dict:
         """
         Return trusted intrinsic media metadata (width/height, and duration for

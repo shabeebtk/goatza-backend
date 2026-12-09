@@ -539,6 +539,22 @@ class R2Service(BaseStorageService):
             },
         )
 
+    def copy_object(self, src_key: str, dst_key: str):
+        """
+        Copy an object to a new key in the same bucket: S3 CopyObject, a
+        SERVER-SIDE copy, so the bytes never pass through the app (the admin
+        connector moves inbox media into a trial's or an exercise's folder
+        this way). ``MetadataDirective="COPY"`` keeps the source's
+        Content-Type and Cache-Control. Raises, like the transfer methods
+        above: a caller that copied nothing must know.
+        """
+        self.client.copy_object(
+            Bucket=settings.R2_BUCKET,
+            Key=dst_key,
+            CopySource={"Bucket": settings.R2_BUCKET, "Key": src_key},
+            MetadataDirective="COPY",
+        )
+
     # -----------------------------------------
     # metadata / derivatives — not R2's job
     # -----------------------------------------

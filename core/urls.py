@@ -18,6 +18,7 @@ from django.contrib import admin
 from django.urls import path, include
 
 from core.views.health_views import healthz
+from apps.admin_mcp.views import oauth as admin_mcp_oauth
 from apps.boosts.views.boost_views import BoostsAPIView
 from apps.profileviews.views.profile_view_views import ProfileViewListAPIView
 
@@ -33,6 +34,22 @@ urlpatterns = [
     # a 301 from APPEND_SLASH would be a redirect it has to follow on every
     # poll.
     path('healthz', healthz),
+
+    # The admin connector's OAuth (apps/admin_mcp). Plain Django views, no JWT:
+    # Claude or ChatGPT discover the server, register, send the person to the
+    # consent page on their Django-admin session, and swap the code for
+    # tokens. Every one answers 404 while ADMIN_MCP_ENABLED is off. /mcp itself
+    # never reaches Django: core/asgi.py hands it to the MCP app.
+    path('.well-known/oauth-protected-resource',
+         admin_mcp_oauth.protected_resource_metadata),
+    path('.well-known/oauth-protected-resource/mcp',
+         admin_mcp_oauth.protected_resource_metadata),
+    path('.well-known/oauth-authorization-server',
+         admin_mcp_oauth.authorization_server_metadata),
+    path('oauth/', include('apps.admin_mcp.oauth_urls')),
+    # Its media inbox (JWT, staff with the connector permission; 404 for
+    # anyone else) and the export_csv download (a signed link, no login).
+    path('admin-mcp/', include('apps.admin_mcp.urls')),
 
     # The one anonymous-reachable prefix — see core/public_urls.py. Everything
     # outside it stays behind IsAuthenticated.

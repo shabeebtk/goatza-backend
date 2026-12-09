@@ -30,7 +30,15 @@ FIXED_SLOT_TYPES = {
 TEMP_BATCH_TYPES = {
     "posts",
     "recruitments",
+    "admin_inbox",
 }
+
+# The admin connector's media inbox (apps/admin_mcp): staff upload photos and
+# clips here from the /admin/inbox page, and the AI then copies them into a
+# trial's or an exercise's own folder. Outside ``users/`` and
+# ``organizations/``, like ``training/exercises/``: it belongs to Goatza, not
+# to an actor. One batch folder per signature request, like posts.
+ADMIN_INBOX_ROOT = "admin/inbox"
 
 # Marks an ORIGINAL waiting for the worker: `<folder>/<uuid>.src.<ext>`. Every
 # later step — the multipart key check, POST /media/jobs, the worker — tells a
@@ -145,6 +153,14 @@ def build_folder(actor, upload_type: str, temp_id: str = None) -> str:
     if upload_type in {"achievements", "matches", "highlights"}:
         return f"users/{actor.user.id}/{upload_type}"
 
+    # -----------------------------------------
+    # ADMIN INBOX  (staff with the admin-connector permission)
+    # -----------------------------------------
+    # Not under the actor's root: the inbox is Goatza's. Who may sign for it
+    # is the signature endpoint's resolve_upload_actor (can_use_admin_mcp).
+    if upload_type == "admin_inbox":
+        return f"{ADMIN_INBOX_ROOT}/{temp_id}"
+
     raise ValueError("Invalid upload type")
 
 
@@ -222,18 +238,24 @@ def is_canonical_uuid(value) -> bool:
         return False
 
 
-def actor_key_prefixes(actor) -> tuple:
+def actor_key_prefixes(actor, *, admin_inbox=False) -> tuple:
     """
     Every prefix an object this actor uploaded can start with: their own root
     and their own chat folder, which sits OUTSIDE that root (see
     ``build_folder``). For a check that does not know the upload type — the
     multipart complete/abort endpoints.
+
+    ``admin_inbox=True`` (the caller has checked the person may use the admin
+    connector) adds the inbox root, which belongs to no actor.
     """
     if actor.is_org:
         org_id = actor.organization.id
         return (f"organizations/{org_id}/", f"chat/organizations/{org_id}/")
     user_id = actor.user.id
-    return (f"users/{user_id}/", f"chat/users/{user_id}/")
+    prefixes = (f"users/{user_id}/", f"chat/users/{user_id}/")
+    if admin_inbox:
+        prefixes += (f"{ADMIN_INBOX_ROOT}/",)
+    return prefixes
 
 
 def is_upload_key_for(actor, upload_type: str, key) -> bool:

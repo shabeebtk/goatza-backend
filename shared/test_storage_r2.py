@@ -320,6 +320,21 @@ class BucketConfigTests(SimpleTestCase):
         with self.assertLogs("services.storage.r2", level="ERROR"):
             R2Service().abort_multipart_upload("k", "u")  # does not raise
 
+    def test_copy_is_server_side_and_keeps_the_metadata(self):
+        R2Service().copy_object("admin/inbox/b/a.jpg", "organizations/o/recruitments/t/c.jpg")
+
+        self.boto.copy_object.assert_called_once_with(
+            Bucket="test-bucket", Key="organizations/o/recruitments/t/c.jpg",
+            CopySource={"Bucket": "test-bucket", "Key": "admin/inbox/b/a.jpg"},
+            MetadataDirective="COPY",
+        )
+
+    def test_a_failed_copy_raises(self):
+        self.boto.copy_object.side_effect = client_error("NoSuchKey", "CopyObject")
+
+        with self.assertRaises(ClientError):
+            R2Service().copy_object("missing.jpg", "dst.jpg")
+
 
 @override_settings(
     CORS_ALLOWED_ORIGINS=["https://goatza.com", "https://www.goatza.com"],
