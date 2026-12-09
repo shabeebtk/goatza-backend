@@ -22,9 +22,17 @@ _TOKEN_PATH = re.compile(
     # logs costs nothing.
     r"|/squads/invite/"
     r"|/squad-invite/"
+    # The admin connector's CSV export link (apps/admin_mcp): signed, and for
+    # its 60 minutes the permission itself — anyone with it can download.
+    r"|/admin-mcp/export/"
     r"|/guardian/(?!consent/|details\b|resend\b))"
     r"[^/?#\s\"'<>]+"
 )
+
+# The admin connector's OAuth routes (apps/admin_mcp): their query strings carry
+# a client id, a PKCE challenge and the client's state, and the login page's
+# ?next= carries the same URL percent-encoded. None of it is logged.
+_OAUTH_QUERY = re.compile(r"(/oauth/[a-z_]+)(\?|%3[Ff])[^\s\"'<>]*")
 
 # A frame's local variables reach Sentry by name. Its own scrubber knows `token`
 # but not this one, and the value alone has no path around it to match on.
@@ -32,7 +40,8 @@ _SECRET_KEYS = frozenset({"raw_token"})
 
 
 def redact_token_paths(text):
-    return _TOKEN_PATH.sub(lambda match: f"{match.group(1)}{REDACTED}", text)
+    text = _TOKEN_PATH.sub(lambda match: f"{match.group(1)}{REDACTED}", text)
+    return _OAUTH_QUERY.sub(lambda match: f"{match.group(1)}{match.group(2)}{REDACTED}", text)
 
 
 def _redact(value):

@@ -46,6 +46,7 @@ import time
 from core.views.base_views import BaseAPIView
 from utils.response import response_data
 from services.storage.factory import get_storage_service
+from apps.admin_mcp.permissions import can_use_admin_mcp
 from services.storage.paths import (
     SOURCE_INFIX,
     actor_key_prefixes,
@@ -94,16 +95,20 @@ def _valid_upload_id(upload_id) -> bool:
     )
 
 
-def _owns_key(actor, key) -> bool:
+def _owns_key(actor, key, user=None) -> bool:
     """
     Complete and abort name no upload type, so this is the actor-level half of
     the create check: the key sits under one of the caller's own prefixes. The
     upload id already binds the call to an upload the caller started; this is
     what stops a leaked one being driven from someone else's session.
+
+    A person who may use the admin connector also owns the admin inbox's
+    folder (``admin/inbox/``), which belongs to no actor.
     """
+    admin_inbox = bool(actor.is_user and user is not None and can_use_admin_mcp(user))
     return (
         isinstance(key, str)
-        and key.startswith(actor_key_prefixes(actor))
+        and key.startswith(actor_key_prefixes(actor, admin_inbox=admin_inbox))
         and ".." not in key.split("/")
     )
 
@@ -326,7 +331,7 @@ class CompleteMultipartUploadAPIView(BaseAPIView):
             if refusal:
                 return upload_error(*refusal)
 
-            if not _owns_key(actor, key):
+            if not _owns_key(actor, key, request.user):
                 return upload_error("Invalid key", "key")
 
             storage = get_storage_service()
@@ -382,7 +387,7 @@ class AbortMultipartUploadAPIView(BaseAPIView):
             if refusal:
                 return upload_error(*refusal)
 
-            if not _owns_key(actor, key):
+            if not _owns_key(actor, key, request.user):
                 return upload_error("Invalid key", "key")
 
             storage = get_storage_service()

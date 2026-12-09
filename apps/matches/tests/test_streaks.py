@@ -250,11 +250,18 @@ class StreakQueryShapeTests(MatchDiaryTestCase):
     """
 
     def test_recomputing_costs_a_fixed_number_of_queries(self):
-        for weeks_back in range(30):
-            self._played(date=self.monday - timedelta(weeks=weeks_back))
-
-        with CaptureQueriesContext(connection) as ctx:
+        self._played(date=self.monday)
+        with CaptureQueriesContext(connection) as one_week:
             MatchService.recompute_streak(self.player)
 
-        # the distinct weeks, the settings row, the settings update
-        self.assertEqual(len(ctx.captured_queries), 3)
+        for weeks_back in range(1, 30):
+            self._played(date=self.monday - timedelta(weeks=weeks_back))
+        with CaptureQueriesContext(connection) as thirty_weeks:
+            MatchService.recompute_streak(self.player)
+
+        # The streak lives in apps/streaks now (matches AND training): the
+        # match weeks, the training weeks, the timezone, the ActivityStreak
+        # row and its save, the diary mirror, the diary row and its save.
+        # Whatever the history, the same number.
+        self.assertEqual(len(thirty_weeks.captured_queries), len(one_week.captured_queries))
+        self.assertLessEqual(len(thirty_weeks.captured_queries), 8)

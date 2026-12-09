@@ -15,9 +15,23 @@ from django.conf import settings
 
 from core.middlewares.jwt_protocol_auth import JWTProtocolAuthMiddleware
 from apps.messaging import routing as messaging_routing
+from apps.admin_mcp import conf as admin_mcp_conf
+from apps.admin_mcp.mcp_app import application as admin_mcp_app, is_mcp_path
+
+
+async def http_app(scope, receive, send):
+    # The admin connector's MCP endpoint (apps/admin_mcp/mcp_app.py) is a
+    # plain ASGI app beside Django, at /mcp only. With ADMIN_MCP_ENABLED off,
+    # /mcp falls through to Django and gets its ordinary 404, as if the
+    # connector did not exist. Every other request reaches Django unchanged.
+    if is_mcp_path(scope.get("path", "")) and admin_mcp_conf.enabled():
+        await admin_mcp_app(scope, receive, send)
+        return
+    await django_asgi_app(scope, receive, send)
+
 
 application = ProtocolTypeRouter({
-    "http": django_asgi_app,
+    "http": http_app,
 
     # OriginValidator is the OUTERMOST layer on purpose: a connection from an
     # origin we do not serve is closed before the JWT is even parsed.

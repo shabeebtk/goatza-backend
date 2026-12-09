@@ -1,0 +1,486 @@
+{
+  "version": 1,
+  "exercises": [
+    {
+      "slug": "toe-taps",
+      "name": "Toe taps",
+      "sports": ["Football"],
+      "category": "ball_mastery",
+      "level": "beginner",
+      "measure": "count_in_time",
+      "per_side": false,
+      "spaces": ["home", "outdoor", "pitch"],
+      "equipment": ["ball"],
+      "needs_partner": false,
+      "focus": ["Touch", "Rhythm", "Weak foot"],
+      "summary": "Tap the top of the ball with alternate soles as fast as you can while staying light on your feet.",
+      "steps": [
+        "Stand facing the ball with it just in front of your feet.",
+        "Lift one foot and tap the top of the ball with the sole.",
+        "Switch feet in a hop so the other sole taps next.",
+        "Keep alternating for the whole interval and count every tap."
+      ],
+      "cues": [
+        "Stay on the balls of your feet.",
+        "Tap the ball, don't stand on it.",
+        "Arms loose, eyes up when you can."
+      ],
+      "mistakes": [
+        "Pushing the ball away so you have to chase it.",
+        "Landing flat-footed, which slows every tap.",
+        "Only using your strong foot to start each run."
+      ],
+      "harder": "inside-outside-touches",
+      "defaults": {"sets": 3, "seconds": 30, "rest_seconds": 30},
+      "access": "free",
+      "order": 10,
+      "media": []
+    },
+    {
+      "slug": "sole-rolls",
+      "name": "Sole rolls",
+      "sports": ["Football"],
+      "category": "ball_mastery",
+      "level": "beginner",
+      "measure": "count_in_time",
+      "per_side": false,
+      "spaces": ["home", "outdoor", "pitch"],
+      "equipment": ["ball"],
+      "needs_partner": false,
+      "focus": ["Touch", "Close control"],
+      "summary": "Roll the ball across your body with the sole, then do it back with the other foot, keeping it under control.",
+      "steps": [
+        "Start with the ball under the sole of your right foot.",
+        "Roll it across your body to the left with the sole.",
+        "Stop it with the inside of the left foot, then roll it back with the left sole.",
+        "Keep the ball moving side to side and count each roll."
+      ],
+      "cues": [
+        "Small, soft rolls close to your body.",
+        "Bend the standing knee a little.",
+        "Look up between touches."
+      ],
+      "mistakes": [
+        "Rolling too far so the ball escapes.",
+        "Standing tall and stiff on the planted leg."
+      ],
+      "defaults": {"sets": 3, "seconds": 30, "rest_seconds": 60},
+      "access": "free",
+      "order": 20,
+      "media": []
+    },
+    {
+      "slug": "inside-outside-touches",
+      "name": "Inside–outside touches",
+      "sports": ["Football"],
+      "category": "ball_mastery",
+      "level": "beginner",
+      "measure": "count_in_time",
+      "per_side": false,
+      "spaces": ["home", "outdoor", "pitch"],
+      "equipment": ["ball"],
+      "needs_partner": false,
+      "focus": ["Touch", "Dribbling", "Weak foot"],
+      "summary": "Push the ball out with the outside of one foot and back with the inside of the same foot, then switch feet.",
+      "steps": [
+        "Stand over the ball on the balls of your feet.",
+        "Push it a short way out with the outside of your foot.",
+        "Bring it back across with the inside of the same foot.",
+        "Do a set number on one foot, then switch, counting every touch."
+      ],
+      "cues": [
+        "Touch the ball every step.",
+        "Keep it within a stride of your body.",
+        "Use the ankle, not the whole leg."
+      ],
+      "mistakes": [
+        "Big touches that make you reach.",
+        "Watching the ball the whole time.",
+        "Skipping the weaker foot."
+      ],
+      "easier": "toe-taps",
+      "defaults": {"sets": 3, "seconds": 30, "rest_seconds": 60},
+      "access": "free",
+      "order": 30,
+      "media": []
+    },
+    {
+      "slug": "juggling",
+      "name": "Juggling",
+      "sports": ["Football"],
+      "category": "ball_mastery",
+      "level": "beginner",
+      "measure": "count",
+      "per_side": false,
+      "spaces": ["outdoor", "pitch"],
+      "equipment": ["ball"],
+      "needs_partner": false,
+      "focus": ["Touch", "Balance", "Concentration"],
+      "summary": "Keep the ball in the air with your feet, thighs and head. Log your best run of touches in each set.",
+      "steps": [
+        "Drop the ball onto your laces, or flick it up from the ground.",
+        "Strike it gently upward with a locked ankle so it rises to about waist height.",
+        "Keep it going with either foot, your thighs or your head.",
+        "When it drops, note the run and start again until the set ends."
+      ],
+      "cues": [
+        "Lock the ankle, toes slightly up.",
+        "Small, soft touches under the ball.",
+        "Stay relaxed and keep moving your feet."
+      ],
+      "mistakes": [
+        "Kicking too hard so the ball flies away.",
+        "Using only the strong foot.",
+        "Standing still instead of moving under the ball."
+      ],
+      "defaults": {"sets": 5, "rest_seconds": 30},
+      "access": "free",
+      "order": 40,
+      "media": []
+    },
+    {
+      "slug": "cone-weave-dribble",
+      "name": "Cone weave dribble",
+      "sports": ["Football"],
+      "category": "dribbling",
+      "level": "beginner",
+      "measure": "count_in_time",
+      "per_side": false,
+      "spaces": ["outdoor", "pitch"],
+      "equipment": ["ball", "cones"],
+      "needs_partner": false,
+      "focus": ["Dribbling", "Close control", "Agility"],
+      "summary": "Dribble in and out of a line of cones and back. Count the clean runs you finish without touching a cone.",
+      "steps": [
+        "Set out 6 cones in a line about a metre apart.",
+        "Dribble through the gaps, weaving in and out of each cone.",
+        "Turn at the end and weave back to the start.",
+        "Count every clean run (no cone touched, ball under control)."
+      ],
+      "cues": [
+        "Small touches between the cones.",
+        "Use both the inside and outside of the foot.",
+        "Get your head up at the turn."
+      ],
+      "mistakes": [
+        "Going too fast and knocking cones.",
+        "Using only one foot all the way through.",
+        "Letting the ball run wide at the turn."
+      ],
+      "defaults": {"sets": 3, "seconds": 45, "rest_seconds": 30},
+      "access": "free",
+      "order": 10,
+      "media": []
+    },
+    {
+      "slug": "one-touch-wall-passes",
+      "name": "One-touch wall passes",
+      "sports": ["Football"],
+      "category": "passing",
+      "level": "beginner",
+      "measure": "count_in_time",
+      "per_side": true,
+      "spaces": ["outdoor", "pitch"],
+      "equipment": ["ball", "wall"],
+      "needs_partner": false,
+      "focus": ["Passing", "First touch", "Weak foot"],
+      "summary": "Pass against a wall with the inside of the foot and return each one first time. Log each foot separately.",
+      "steps": [
+        "Stand 3 to 5 metres from a wall or rebounder.",
+        "Pass firmly along the ground with the inside of one foot.",
+        "Return the rebound first time with the same foot.",
+        "Count clean passes for the interval, then do the other foot."
+      ],
+      "cues": [
+        "Planted foot beside the ball, pointing at the wall.",
+        "Strike through the middle of the ball.",
+        "Stay on your toes, ready to adjust."
+      ],
+      "mistakes": [
+        "Leaning back so the ball lifts.",
+        "Stopping the ball first instead of playing one touch."
+      ],
+      "defaults": {"sets": 3, "seconds": 30, "rest_seconds": 60},
+      "access": "free",
+      "order": 10,
+      "media": []
+    },
+    {
+      "slug": "shots-on-target",
+      "name": "Shots on target",
+      "sports": ["Football"],
+      "category": "shooting",
+      "level": "intermediate",
+      "measure": "made_attempts",
+      "per_side": false,
+      "spaces": ["pitch"],
+      "equipment": ["ball", "goal"],
+      "needs_partner": false,
+      "focus": ["Shooting", "Finishing", "Accuracy"],
+      "summary": "Strike a set number of shots from the edge of the box and log how many hit the target.",
+      "steps": [
+        "Line up balls around the edge of the penalty area.",
+        "Take one touch to set the ball, then shoot.",
+        "Aim for the corners rather than the middle.",
+        "Count shots that would have been on target."
+      ],
+      "cues": [
+        "Head over the ball, standing foot beside it.",
+        "Strike with your laces and follow through.",
+        "Pick your corner before you shoot."
+      ],
+      "mistakes": [
+        "Leaning back and skying the shot.",
+        "Rushing the set-up touch.",
+        "Always shooting with the same foot."
+      ],
+      "defaults": {"sets": 2, "attempts": 10, "rest_seconds": 60},
+      "access": "free",
+      "order": 10,
+      "media": []
+    },
+    {
+      "slug": "sprints-20m",
+      "name": "20 m sprints",
+      "sports": ["Football"],
+      "category": "speed_agility",
+      "level": "beginner",
+      "measure": "distance_time",
+      "per_side": false,
+      "spaces": ["outdoor", "pitch"],
+      "equipment": ["cones"],
+      "needs_partner": false,
+      "focus": ["Speed", "Acceleration"],
+      "summary": "Flat-out sprints over 20 metres with full recovery between runs. Time each one.",
+      "steps": [
+        "Mark a start and a finish 20 metres apart with cones.",
+        "Start from a staggered stance, weight on the front foot.",
+        "Sprint all the way through the finish cone.",
+        "Walk back slowly and rest fully before the next run."
+      ],
+      "cues": [
+        "Drive your arms, elbows at 90 degrees.",
+        "Lean forward for the first few steps.",
+        "Run through the line, don't slow before it."
+      ],
+      "mistakes": [
+        "Starting the next sprint before you've recovered.",
+        "Standing straight up out of the start."
+      ],
+      "defaults": {"sets": 6, "distance_m": 20, "rest_seconds": 60},
+      "access": "free",
+      "order": 10,
+      "media": []
+    },
+    {
+      "slug": "ladder-quick-feet",
+      "name": "Ladder quick feet",
+      "sports": ["Football"],
+      "category": "speed_agility",
+      "level": "beginner",
+      "measure": "time_to_complete",
+      "per_side": false,
+      "spaces": ["outdoor", "pitch"],
+      "equipment": ["ladder"],
+      "needs_partner": false,
+      "focus": ["Footwork", "Agility", "Coordination"],
+      "summary": "Two feet in every square of an agility ladder, as fast as you can while staying clean. Time each run.",
+      "steps": [
+        "Lay the ladder flat on the ground.",
+        "Run through it with both feet landing in each square.",
+        "Stay on the balls of your feet and pump your arms.",
+        "Time each run from first step to last."
+      ],
+      "cues": [
+        "Quick, light steps.",
+        "Eyes forward, not down at your feet.",
+        "Clean first, then fast."
+      ],
+      "mistakes": [
+        "Stepping on the rungs.",
+        "Taking long, heavy strides.",
+        "Leaning back."
+      ],
+      "defaults": {"sets": 4, "rest_seconds": 45},
+      "access": "free",
+      "order": 20,
+      "media": []
+    },
+    {
+      "slug": "bodyweight-squats",
+      "name": "Bodyweight squats",
+      "sports": [],
+      "category": "strength",
+      "level": "beginner",
+      "measure": "reps",
+      "per_side": false,
+      "spaces": ["home", "outdoor", "gym"],
+      "equipment": [],
+      "needs_partner": false,
+      "focus": ["Legs", "Glutes", "Core"],
+      "summary": "A basic squat with your own body weight to build leg strength and good movement.",
+      "steps": [
+        "Stand with feet shoulder-width apart, toes slightly out.",
+        "Push your hips back and bend your knees to lower down.",
+        "Go as low as you can with your chest up and heels down.",
+        "Drive through your whole foot to stand back up."
+      ],
+      "cues": [
+        "Knees follow your toes.",
+        "Chest up, back flat.",
+        "Heels stay on the floor."
+      ],
+      "mistakes": [
+        "Knees caving inward.",
+        "Rising onto the toes.",
+        "Rounding the lower back at the bottom."
+      ],
+      "harder": "reverse-lunge-knee-drive",
+      "defaults": {"sets": 3, "reps": 15, "rest_seconds": 60},
+      "access": "free",
+      "order": 10,
+      "media": []
+    },
+    {
+      "slug": "forearm-plank",
+      "name": "Forearm plank",
+      "sports": [],
+      "category": "strength",
+      "level": "beginner",
+      "measure": "time",
+      "per_side": false,
+      "spaces": ["home", "gym"],
+      "equipment": ["mat"],
+      "needs_partner": false,
+      "focus": ["Core", "Shoulders"],
+      "summary": "Hold a straight line from head to heels on your forearms to build a strong core.",
+      "steps": [
+        "Lie face down with elbows under your shoulders.",
+        "Lift your hips so your body is straight from head to heels.",
+        "Squeeze your glutes and brace your stomach.",
+        "Hold for the time, breathing steadily."
+      ],
+      "cues": [
+        "Straight line, no sagging.",
+        "Push the floor away with your forearms.",
+        "Keep breathing."
+      ],
+      "mistakes": [
+        "Hips sagging toward the floor.",
+        "Hips piked up high.",
+        "Holding your breath."
+      ],
+      "defaults": {"sets": 3, "seconds": 30, "rest_seconds": 60},
+      "access": "free",
+      "order": 20,
+      "media": []
+    },
+    {
+      "slug": "reverse-lunge-knee-drive",
+      "name": "Reverse lunge + knee drive",
+      "sports": [],
+      "category": "strength",
+      "level": "beginner",
+      "measure": "reps",
+      "per_side": true,
+      "spaces": ["home", "outdoor", "gym"],
+      "equipment": [],
+      "needs_partner": false,
+      "focus": ["Legs", "Balance", "Power"],
+      "summary": "Step back into a lunge, then drive the same knee up as you stand. Log each leg separately.",
+      "steps": [
+        "Stand tall with feet hip-width apart.",
+        "Step one foot back and lower until both knees are bent about 90 degrees.",
+        "Push through the front foot and drive the back knee up to hip height.",
+        "Finish all the reps on one leg, then switch."
+      ],
+      "cues": [
+        "Front knee over the ankle.",
+        "Stand tall at the top and pause.",
+        "Use your arms for balance and power."
+      ],
+      "mistakes": [
+        "Front knee collapsing inward.",
+        "Leaning forward over the front leg.",
+        "Rushing and losing balance at the top."
+      ],
+      "easier": "bodyweight-squats",
+      "defaults": {"sets": 3, "reps": 10, "rest_seconds": 60},
+      "access": "free",
+      "order": 30,
+      "media": []
+    }
+  ],
+  "routines": [
+    {
+      "slug": "ball-mastery-basics",
+      "name": "Ball Mastery Basics",
+      "description": "Four ball-mastery drills for a quick daily touch session you can do almost anywhere.",
+      "sports": ["Football"],
+      "focus": "Ball mastery",
+      "level": "beginner",
+      "access": "free",
+      "goals": ["ball_control", "weak_foot"],
+      "order": 10,
+      "items": [
+        {"exercise": "toe-taps"},
+        {"exercise": "sole-rolls"},
+        {"exercise": "inside-outside-touches"},
+        {"exercise": "juggling"}
+      ]
+    },
+    {
+      "slug": "speed-and-finishing",
+      "name": "Speed & Finishing",
+      "description": "Quick feet, sprints and dribbling, finished off with shots on goal.",
+      "sports": ["Football"],
+      "focus": "Speed & finishing",
+      "level": "intermediate",
+      "access": "free",
+      "goals": ["speed", "shooting"],
+      "order": 20,
+      "items": [
+        {"exercise": "ladder-quick-feet"},
+        {"exercise": "sprints-20m"},
+        {"exercise": "cone-weave-dribble"},
+        {"exercise": "shots-on-target"}
+      ]
+    }
+  ],
+  "programs": [
+    {
+      "slug": "ball-mastery-kickstart",
+      "name": "Ball Mastery Kickstart",
+      "summary": "Two weeks, three short sessions a week, to get the ball sticking to your feet and wake up your weaker foot.",
+      "description": "Good players are comfortable on the ball with both feet. This program builds that habit in two weeks.\n\nYou train three times a week: two ball-mastery sessions and one session of speed and finishing in between. Each session takes 20 to 25 minutes. The ball-mastery days need a ball and a little space; the speed and finishing day needs a pitch, a few cones, an agility ladder and a goal.\n\nGo at your own pace. If you miss a day, pick up where you left off. Week 1 is about clean touches; Week 2 asks you to do the same things faster.",
+      "sports": ["Football"],
+      "level": "beginner",
+      "access": "free",
+      "goals": ["ball_control", "weak_foot"],
+      "order": 10,
+      "days_per_week": 3,
+      "weeks": [
+        {
+          "number": 1,
+          "title": "Find your touch",
+          "notes": "Slow and clean beats fast and sloppy. Keep the ball close, stay on the balls of your feet, and use your weaker foot for at least half of every drill. If you lose the ball, reset and go again.",
+          "days": [
+            {"routine": "ball-mastery-basics", "notes": "Light touches with the sole and the inside of the foot. Count them, but don't rush them."},
+            {"routine": "speed-and-finishing", "notes": "Sprint at full effort, then rest properly. Pick your spot before every shot."},
+            {"routine": "ball-mastery-basics", "notes": "Same drills as Day 1. Try to beat your touch counts with your weaker foot."}
+          ]
+        },
+        {
+          "number": 2,
+          "title": "Speed it up",
+          "notes": "Same drills, more speed. Push the tempo until you make the odd mistake, then hold it there. Keep your head up between touches so you can see what's around you.",
+          "days": [
+            {"routine": "ball-mastery-basics", "notes": "Same drills, quicker feet. Aim for more touches in the same time."},
+            {"routine": "speed-and-finishing", "notes": "Dribble at match speed into your shot. Use your weaker foot for every other shot."},
+            {"routine": "ball-mastery-basics", "notes": "Your last session: go for new bests on every drill."}
+          ]
+        }
+      ]
+    }
+  ]
+}

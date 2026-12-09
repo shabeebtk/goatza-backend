@@ -15,6 +15,7 @@ from apps.media.constants import (
     source_kind,
 )
 from apps.media.selectors.capability_selectors import server_processing_available
+from apps.admin_mcp.permissions import can_use_admin_mcp
 from apps.matches.services.match_services import MatchService
 from apps.organization.models import Organization
 from apps.organization.services.organization_member_service import OrganizationMemberService
@@ -183,11 +184,31 @@ POLICY = {
         "exclusive": False,
         "image_thumbs": False,
     },
+
+    # ---- the admin connector's media inbox (apps/admin_mcp) ----
+    # Staff upload photos and clips from the /admin/inbox page; the AI then
+    # copies them into a trial or an exercise. A batch of up to 10 files,
+    # images and videos mixed, at the posts caps — and EVERY file ships its
+    # own thumb (a 640px WebP for an image, the poster frame for a video):
+    # the AI looks at the inbox through those thumbs. No `source` kind: an
+    # original the browser could not convert has no job to wait on here.
+    # Who may sign is resolve_upload_actor (can_use_admin_mcp, as a person).
+    "admin_inbox": {
+        "images": {"min": 0, "max": 10, "max_bytes": 5 * MB},
+        "video": {"min": 0, "max": 10, "max_bytes": 80 * MB},
+        "exclusive": False,
+        "image_thumbs": True,
+        "max_items": 10,
+        "thumb_per_file": True,
+        "sources": False,
+    },
 }
 
 # Actor restrictions, shared with the GET handler's guards below. An achievement
 # or a match belongs to a person; a recruitment or a squad belongs to an org.
-USER_ONLY_TYPES = {"profile", "cover", "achievements", "matches", "highlights"}
+USER_ONLY_TYPES = {
+    "profile", "cover", "achievements", "matches", "highlights", "admin_inbox",
+}
 ORG_ONLY_TYPES = {
     "organization_logo", "organization_cover", "recruitments", "squads",
     "org_page",
@@ -309,6 +330,12 @@ def resolve_upload_actor(request, actor, upload_type, org_id):
 
         actor.organization = org
         actor.actor_type = "organization"
+
+    # The admin inbox exists only for people who may use the admin
+    # connector; to anyone else it answers exactly like a type that does not
+    # exist.
+    if upload_type == "admin_inbox" and not can_use_admin_mcp(request.user):
+        return None, ("Invalid upload type", "type", 400)
 
     # -----------------------------------
     # Prevent wrong actor usage
@@ -499,6 +526,9 @@ class GetUploadConfigAPIView(BaseAPIView):
                     or size_bytes <= 0:
                 return ("Invalid file size", "size_bytes")
 
+            if kind == "source" and not policy.get("sources", True):
+                return ("Invalid file kind", "kind")
+
             if kind == "source":
                 refusal = source_file_refusal(
                     upload_type, content_type, size_bytes
@@ -578,6 +608,10 @@ class GetUploadConfigAPIView(BaseAPIView):
         if not image_count and not video_count:
             return ("Provide at least one file", "files")
 
+        max_items = policy.get("max_items")
+        if max_items and image_count + video_count > max_items:
+            return (f"Up to {max_items} files per upload", "files")
+
         if image_count < images["min"]:
             return ("Exactly one image is required", "files")
 
@@ -592,7 +626,10 @@ class GetUploadConfigAPIView(BaseAPIView):
         # request is a stray: it would be signed into the folder and then
         # never referenced. Sources are left out of both counts: the worker
         # makes their thumbnails, so a thumb sent beside one is a stray too.
-        if ready_video_count:
+        if policy.get("thumb_per_file"):
+            if thumb_count != ready_image_count + ready_video_count:
+                return ("Every file needs exactly one thumbnail", "files")
+        elif ready_video_count:
             if thumb_count != 1:
                 return (
                     "A video upload requires exactly one thumbnail",

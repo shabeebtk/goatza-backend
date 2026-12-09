@@ -18,6 +18,9 @@ from apps.notifications.services.notification_service import (
     promoted_trial_copy,
     squad_copy,
     trial_digest_copy,
+    training_reminder_copy,
+    streak_at_risk_copy,
+    badge_earned_copy,
     trial_match_copy,
 )
 
@@ -287,6 +290,20 @@ class NotificationGroupingService:
             # "{boost title} · {reason} {n} credits are back in your
             # wallet.": the push body, so the row says WHICH boost.
             return boost_stopped_list_text(data or {})
+
+        if notification_type == "training_reminder":
+            # Platform-voiced: no actor, no names.
+            title, body = training_reminder_copy(data or {})
+            return f"{title} · {body}"
+
+        if notification_type == "streak_at_risk":
+            title, body = streak_at_risk_copy(data or {})
+            return f"{title} · {body}"
+
+        if notification_type == "badge_earned":
+            # Platform-voiced: "Badge earned · Committed · Silver".
+            title, body = badge_earned_copy(data or {})
+            return f"{title} · {body}"
 
         if notification_type == "trial_digest":
             # Platform-voiced, like publication_failed: no actor, no names.

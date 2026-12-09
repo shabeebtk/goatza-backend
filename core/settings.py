@@ -175,6 +175,19 @@ INSTALLED_APPS = [
     # A coach's or scout's private watchlists of players: lists, notes,
     # ratings, tags, stages. Private to the owner; the player is never told.
     'apps.scouting',
+    # The ONE active streak, in weeks, fed by played Match diary entries AND
+    # training sessions. Derived rows only (StreakService is the writer).
+    'apps.streaks',
+    # Training: the drill library, custom exercises, routines, sessions,
+    # personal bests, reminders. A player acting as themselves.
+    'apps.training',
+    # Badges: admin rows over a registry of counters (training today). Earned
+    # on reaching a tier's threshold, never taken away. BadgeService writes.
+    'apps.badges',
+    # The admin connector: a remote MCP server at /mcp (core/asgi.py) that
+    # Claude or ChatGPT sign in to with a Django-admin login. Off unless
+    # ADMIN_MCP_ENABLED; every call is audited (admin_mcp.Run).
+    'apps.admin_mcp',
 
     # buildin apps 
     'django.contrib.admin',
@@ -478,6 +491,14 @@ REST_FRAMEWORK = {
         # Scouting writes (scouting.throttles.ScoutingWriteThrottle): every
         # POST / PATCH under /scouting/. Per USER; reads are never counted.
         'scouting_writes': '120/hour',
+        # Training writes (training.throttles.TrainingWriteThrottle): every
+        # POST / PATCH under /training/. Per USER; reads are never counted.
+        # Roomy: a session finish, a routine edit and the settings screen
+        # each write, and a re-sent finish counts too.
+        'training_writes': '240/hour',
+        # Badge writes (badges.throttles.BadgeWriteThrottle): marking badges
+        # seen and the profile switch. Per USER; reads are never counted.
+        'badges_writes': '120/hour',
         # Filing reports. Per USER, not per actor (see
         # moderation.throttles.ReportThrottle) — an actor-scoped bucket would
         # give one person a fresh ten for every org they belong to.
@@ -513,6 +534,11 @@ REST_FRAMEWORK = {
         # touching this endpoint, so a legitimate caller only arrives here on a
         # version bump.
         'legal_accept': '10/day',
+        # The admin connector's OAuth endpoints (admin_mcp.throttles). Per IP,
+        # light: a connector registers once and refreshes its token about once
+        # an hour, but every claude.ai user comes from the same few addresses.
+        'admin_mcp_register': '30/hour',
+        'admin_mcp_token': '120/min',
     }
 }
 
@@ -1082,6 +1108,40 @@ CELERY_BEAT_SCHEDULE = {
         "options": {"expires": 540},
     },
 
+    # ── Training ────────────────────────────────────────────────────────────
+
+    # Every 10 minutes: the players' own training reminders that are due
+    # (apps/training/services/reminder_jobs.py). Expires in 540s — the next
+    # tick picks up the same due rows, and each is claimed by a conditional
+    # UPDATE of next_reminder_at, so a player is told at most once.
+    "training.send_reminders": {
+        "task": "training.send_reminders",
+        "schedule": crontab(minute="*/10"),
+        "options": {"expires": 540},
+    },
+
+    # Hourly at minute 10: "Keep your {n}-week streak" for players whose LOCAL
+    # time is Sunday 18:00–18:59 (one per player per ISO week, the dedup
+    # key). Expires in 50 minutes — the next tick is a different local hour.
+    "training.streak_nudges": {
+        "task": "training.streak_nudges",
+        "schedule": crontab(minute=10),
+        "options": {"expires": 3000},
+    },
+
+    # ── Badges ──────────────────────────────────────────────────────────────
+
+    # Daily at 03:40, between the 03:30 location downgrade and the 03:45
+    # enquiry purge: the catch-up for players active in the last 48 hours
+    # (apps/badges/services/badge_jobs.py), awarding what an evaluation inside
+    # a request missed. Expires in 3 hours: a worker back by breakfast still
+    # runs it, and a missed night is covered by the 48-hour window.
+    "badges.evaluate_recent": {
+        "task": "badges.evaluate_recent",
+        "schedule": crontab(hour=3, minute=40),
+        "options": {"expires": 10800},
+    },
+
     # ── Plans ───────────────────────────────────────────────────────────────
 
     # Hourly, at minute 20 to stay clear of the trial reminders at minute 0:
@@ -1170,6 +1230,29 @@ CELERY_BEAT_SCHEDULE = {
     "profileviews.purge_old_views": {
         "task": "profileviews.purge_old_views",
         "schedule": crontab(hour=4, minute=15),
+        "options": {"expires": 3600},
+    },
+
+    # ── Admin connector ─────────────────────────────────────────────────────
+
+    # Daily 04:30 IST, after the profile-view purge: delete expired OAuth
+    # codes, and tokens whose refresh expired more than 7 days ago
+    # (apps/admin_mcp/services/oauth_service.cleanup). Runs whether or not
+    # ADMIN_MCP_ENABLED is set: a switched-off connector still has old rows.
+    "admin_mcp.cleanup_oauth": {
+        "task": "admin_mcp.cleanup_oauth",
+        "schedule": crontab(hour=4, minute=30),
+        "options": {"expires": 3600},
+    },
+
+    # Daily 04:40 IST: the media inbox's sweep (apps/admin_mcp/services/
+    # inbox_service.sweep) — unused uploads older than 7 days lose their
+    # objects and rows; used rows older than 30 days are deleted (their
+    # objects went when they were used). Runs whether or not the connector is
+    # on, for the same reason as the line above.
+    "admin_mcp.sweep_inbox": {
+        "task": "admin_mcp.sweep_inbox",
+        "schedule": crontab(hour=4, minute=40),
         "options": {"expires": 3600},
     },
 
@@ -1477,6 +1560,88 @@ PROFILE_VIEWS_RETENTION_DAYS = int(
     os.getenv("PROFILE_VIEWS_RETENTION_DAYS") or 90
 )
 # ------ PROFILE VIEWS END ------/
+
+# ------ ADMIN CONNECTOR (apps/admin_mcp) ------/
+# A remote MCP server inside this backend: Streamable HTTP at /mcp (wired in
+# core/asgi.py), OAuth 2.1 sign-in with a Django-admin login. Claude or
+# ChatGPT connect to it as a custom connector and can read the data, run
+# previewed scripts and (later) post trials. "Admin connector" in CLAUDE.md.
+#
+# THE KILL SWITCH. Off (the default), /mcp, /oauth/* and /.well-known/oauth-*
+# answer 404 as if they did not exist. Turning it off cuts every connected
+# chat at its next call; tokens already issued stay in the table, unusable,
+# until the cleanup job removes them.
+ADMIN_MCP_ENABLED = os.getenv("ADMIN_MCP_ENABLED", "False") == "True"
+
+# Which database a chat is talking to: shown big on the consent page, in the
+# server's name and on the first line of every tool result.
+ADMIN_MCP_ENV_LABELS = ("staging", "production", "local")
+ADMIN_MCP_ENV_LABEL = (os.getenv("ADMIN_MCP_ENV_LABEL") or "local").strip().lower()
+if ADMIN_MCP_ENV_LABEL not in ADMIN_MCP_ENV_LABELS:
+    raise ImproperlyConfigured(
+        f"ADMIN_MCP_ENV_LABEL must be one of {', '.join(ADMIN_MCP_ENV_LABELS)} "
+        f"(got {ADMIN_MCP_ENV_LABEL!r})."
+    )
+
+
+def admin_mcp_public_url(value, enabled):
+    """The exact URL people paste into Claude, e.g. https://api.goatza.com/mcp.
+
+    Its origin is the OAuth issuer, and every URL in the metadata documents is
+    built from it, never from the request: behind Render's proxy the request's
+    own host and scheme are not to be trusted for something a client will
+    follow. Required when the connector is on, because a missing one would
+    only show up as a sign-in loop in someone's chat.
+    """
+    value = (value or "").strip().rstrip("/")
+    if not value:
+        if enabled:
+            raise ImproperlyConfigured(
+                "ADMIN_MCP_PUBLIC_URL must be set when ADMIN_MCP_ENABLED=True: "
+                "the exact URL people paste into Claude, e.g. "
+                "https://api.goatza.com/mcp."
+            )
+        return ""
+    parts = urlsplit(value)
+    local = parts.hostname in ("localhost", "127.0.0.1")
+    if (
+        parts.scheme not in ("https", "http")
+        or (parts.scheme == "http" and not local)
+        or not parts.hostname
+        or "@" in parts.netloc
+        or parts.query
+        or parts.fragment
+    ):
+        raise ImproperlyConfigured(
+            f"ADMIN_MCP_PUBLIC_URL must be an https URL with no query, e.g. "
+            f"https://api.goatza.com/mcp (http only for localhost); got {value!r}."
+        )
+    return value
+
+
+ADMIN_MCP_PUBLIC_URL = admin_mcp_public_url(
+    os.getenv("ADMIN_MCP_PUBLIC_URL"), ADMIN_MCP_ENABLED
+)
+
+# A script's whole run (seconds) before it is stopped and rolled back, and any
+# one SQL statement's limit inside it (SET LOCAL statement_timeout).
+ADMIN_MCP_SCRIPT_TIMEOUT = int(os.getenv("ADMIN_MCP_SCRIPT_TIMEOUT") or 45)
+ADMIN_MCP_STATEMENT_TIMEOUT = int(os.getenv("ADMIN_MCP_STATEMENT_TIMEOUT") or 30)
+
+# Hosts a connector's OAuth redirect URI may use ON TOP OF claude.ai,
+# claude.com, chatgpt.com and chat.openai.com (https only; loopback http is
+# always allowed for Claude Code). A refused registration names the URI, so
+# adding its host here is the fix.
+ADMIN_MCP_EXTRA_REDIRECT_HOSTS = [
+    host.lower() for host in env_list("ADMIN_MCP_EXTRA_REDIRECT_HOSTS")
+]
+
+# Organization handles post_trials may post as (stage 2); the first is the
+# default.
+ADMIN_MCP_TRIALS_ORGS = [
+    handle.lower().lstrip("@") for handle in env_list("ADMIN_MCP_TRIALS_ORGS")
+]
+# ------ ADMIN CONNECTOR END ------/
 
 # ------ LOGGING ------/
 # One console handler on stdout: Render captures a process's stdout as its log

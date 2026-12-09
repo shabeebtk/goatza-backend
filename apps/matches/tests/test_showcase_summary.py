@@ -13,6 +13,7 @@ other half of the same photo feature, and it is one rule.
 
 from datetime import timedelta
 
+from django.test import override_settings
 from rest_framework import status
 
 from apps.matches.models import MatchDiarySettings
@@ -24,6 +25,18 @@ def showcase_url(username):
 
 
 UPLOAD_URL = "/user/get/upload/signature"
+
+# A real R2Service against fake credentials (as apps/accounts/tests/
+# test_upload_signature.py does): presigning never opens a connection.
+FAKE_R2 = {
+    "FILE_STORAGE_PROVIDER": "r2",
+    "R2_ACCOUNT_ID": "testaccount",
+    "R2_ACCESS_KEY_ID": "test-access-key",
+    "R2_SECRET_ACCESS_KEY": "test-secret-key",
+    "R2_BUCKET": "test-bucket",
+    "MEDIA_PUBLIC_BASE_URL": "https://media.goatza.test",
+}
+MATCH_PHOTO = {"content_type": "image/webp", "size_bytes": 800_000, "kind": "image"}
 
 
 class ShowcaseGateTests(MatchDiaryTestCase):
@@ -150,7 +163,9 @@ class OwnerPreviewTests(MatchDiaryTestCase):
         resp = self._get(self.player.username, self.player)
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data["data"]["current_streak_weeks"], 0)
+        # The streak lives in apps/streaks now (matches AND training), not on
+        # the diary's row: deleting that row leaves this week's match counted.
+        self.assertEqual(resp.data["data"]["current_streak_weeks"], 1)
 
     def test_previewing_does_not_create_a_settings_row(self):
         """
@@ -238,24 +253,34 @@ class ShowcasePayloadTests(MatchDiaryTestCase):
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
 
+@override_settings(**FAKE_R2)
 class MatchPhotoUploadTypeTests(MatchDiaryTestCase):
     """
     The signed-upload slot for a match photo.
 
     User-only, like achievements and for the same reason: a match belongs to
     the person who played it, and there is no org-side diary to upload for.
+
+    The endpoint is POST-only and declares its files up front (CLAUDE.md,
+    "Media"). It runs a real R2Service against fake credentials: presigning is
+    local computation, so no network is touched.
     """
 
     def _config(self, user, org=None, upload_type="matches"):
         headers = self._auth(user, org)
-        return self.client.get(f"{UPLOAD_URL}?type={upload_type}", **headers)
+        body = {"type": upload_type, "files": [MATCH_PHOTO]}
+        if org is not None:
+            body["org_id"] = str(org.id)
+        return self.client.post(UPLOAD_URL, body, format="json", **headers)
 
     def test_a_player_gets_a_signed_upload_scoped_to_their_own_folder(self):
         resp = self._config(self.player)
 
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
         upload = resp.data["data"]["uploads"][0]
-        self.assertEqual(upload["folder"], f"users/{self.player.id}/matches")
+        self.assertTrue(
+            upload["key"].startswith(f"users/{self.player.id}/matches/"), upload["key"]
+        )
 
     def test_an_organization_actor_is_refused(self):
         resp = self._config(self.orguser, org=self.org)
@@ -264,11 +289,14 @@ class MatchPhotoUploadTypeTests(MatchDiaryTestCase):
         self.assertIn("personal account", resp.data["message"])
 
     def test_the_folder_does_not_collide_with_achievements(self):
-        matches = self._config(self.player).data["data"]["uploads"][0]
+        matches = self._config(self.player).data["data"]["uploads"][0]["key"]
         achievements = self._config(
             self.player, upload_type="achievements"
-        ).data["data"]["uploads"][0]
+        ).data["data"]["uploads"][0]["key"]
 
-        self.assertNotEqual(matches["folder"], achievements["folder"])
-        self.assertTrue(matches["folder"].endswith("/matches"))
-        self.assertTrue(achievements["folder"].endswith("/achievements"))
+        def folder(key):
+            return key.rsplit("/", 1)[0]
+
+        self.assertNotEqual(folder(matches), folder(achievements))
+        self.assertTrue(folder(matches).endswith("/matches"))
+        self.assertTrue(folder(achievements).endswith("/achievements"))

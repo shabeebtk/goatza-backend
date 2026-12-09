@@ -161,6 +161,14 @@ def build_notification_url(notification) -> str:
             return f"{_admin_base(organization_id)}/boosts/{boost_id}"
         return f"/settings/boosts/{boost_id}"
 
+    # ── TRAINING (platform-voiced, to the person) ─────────────────
+    if ntype in (Notification.Type.TRAINING_REMINDER, Notification.Type.STREAK_AT_RISK):
+        return "/training"
+
+    # ── BADGES (platform-voiced, to the person, in-app only) ──────
+    if ntype == Notification.Type.BADGE_EARNED:
+        return "/badges"
+
     if ntype == Notification.Type.TRIAL_DIGEST:
         # One trial: that trial. Several: the player's matched list, which is
         # where the rest of them are.

@@ -81,8 +81,17 @@ def _watchlist_players(account):
     return WatchlistEntry.objects.filter(owner_id=account.id).count()
 
 
+def _training_routines(account):
+    from apps.training.models import TrainingRoutine
+
+    # The player's own routines (official ones are Goatza's): the same number
+    # RoutineService counts before a create or a copy.
+    return TrainingRoutine.objects.filter(owner_id=account.id).count()
+
+
 _COUNTERS = {
     FeatureKey.PERSON_HIGHLIGHTS.value: _highlights,
+    FeatureKey.PERSON_TRAINING_ROUTINES.value: _training_routines,
     FeatureKey.PERSON_WATCHLIST_PLAYERS.value: _watchlist_players,
     FeatureKey.ORG_ACTIVE_TRIALS.value: _active_trials,
     FeatureKey.ORG_SQUADS.value: _squads,
@@ -105,6 +114,7 @@ _SCOUT = "scout"
 
 _ROLES = {
     FeatureKey.PERSON_HIGHLIGHTS.value: (_PLAYER,),
+    FeatureKey.PERSON_TRAINING_ROUTINES.value: (_PLAYER,),
     FeatureKey.PERSON_WATCHLIST_PLAYERS.value: (_COACH, _SCOUT),
 }
 
