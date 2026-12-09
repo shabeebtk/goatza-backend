@@ -39,7 +39,15 @@ WHAT HAPPENS TO A USER'S DATA — the three buckets, and why each is what it is:
   credits.CreditGrantState) — credits have no cash value and are lost with
   the account; the pack purchases stay, beside the billing Payments, as the
   money's record; and their boosts (boosts.Boost): the ones they paid for,
-  and every boost of their profile or their posts. None of
+  and every boost of their profile or their posts; and their training and
+  streak (training.TrainingSession with its exercises and sets,
+  training.PersonalBest, training.TrainingRoutine with its items, their own
+  custom training.Exercise rows, training.TrainingSettings, their program
+  progress — training.ProgramDayCompletion, then training.ProgramEnrollment;
+  the programs themselves are Goatza's and never touched —,
+  streaks.ActivityStreak): a private log nobody else reads; and their
+  badges (badges.UserBadge, badges.BadgeSettings: the badge definitions are
+  Goatza's and never touched). None of
   these mean anything once the person is gone, and a follow edge pointing at a
   tombstone would keep inflating somebody else's follower count. A view they
   made acting for an organization stays: that view is the club's.
@@ -103,6 +111,17 @@ from apps.profileviews.models import ProfileView, ProfileViewSettings
 from apps.pwa.models import AppInstall
 from apps.recruitments.models import TrialAlert, TrialAlertSettings
 from apps.scouting.models import Watchlist, WatchlistEntry
+from apps.badges.models import BadgeSettings, UserBadge
+from apps.streaks.models import ActivityStreak
+from apps.training.models import (
+    Exercise,
+    PersonalBest,
+    ProgramDayCompletion,
+    ProgramEnrollment,
+    TrainingRoutine,
+    TrainingSession,
+    TrainingSettings,
+)
 from apps.usernames.services.username_service import UsernameService
 from utils.cache import cache_delete
 from utils.cache_keys import CacheKeys
@@ -235,7 +254,17 @@ class Command(BaseCommand):
                 f"watchlist_entries={counts['watchlist_entries']} "
                 f"credit_lots={counts['credit_lots']} "
                 f"credit_transactions={counts['credit_transactions']} "
-                f"boosts={counts['boosts']}"
+                f"boosts={counts['boosts']} "
+                f"training_sessions={counts['training_sessions']} "
+                f"training_bests={counts['training_bests']} "
+                f"training_routines={counts['training_routines']} "
+                f"training_exercises={counts['training_exercises']} "
+                f"training_settings={counts['training_settings']} "
+                f"program_completions={counts['program_completions']} "
+                f"program_enrollments={counts['program_enrollments']} "
+                f"activity_streaks={counts['activity_streaks']} "
+                f"user_badges={counts['user_badges']} "
+                f"badge_settings={counts['badge_settings']}"
             )
             self.stdout.write(f"  purged {user.id}")
 
@@ -382,6 +411,48 @@ class Command(BaseCommand):
             CreditTransaction.objects.purge_account(user_id=user.id)[0]
         )
         counts["credit_lots"] = CreditLot.objects.filter(user=user).delete()[0]
+
+        # Their training and streak. A private log: nobody else reads it, so
+        # nothing is kept. Program progress first: completions, then the
+        # enrollments they belong to (completions point at sessions with
+        # SET_NULL, so their order against the sessions doesn't matter). The
+        # programs are Goatza's and never touched (an enrolled program can't
+        # be deleted anyway: PROTECT; it is only unpublished).
+        counts["program_completions"] = (
+            ProgramDayCompletion.objects.filter(enrollment__user=user).delete()[0]
+        )
+        counts["program_enrollments"] = (
+            ProgramEnrollment.objects.filter(user=user).delete()[0]
+        )
+        # The rest of the log. The order is the PROTECTs': sessions (their
+        # exercises and sets cascade) and routines (their items cascade) hold
+        # their custom exercises, so those go after both. Bests first, to
+        # count them (they would cascade with the sets anyway).
+        counts["training_bests"] = PersonalBest.objects.filter(user=user).delete()[0]
+        counts["training_sessions"] = (
+            TrainingSession.objects.filter(user=user)
+            .delete()[1].get("training.TrainingSession", 0)
+        )
+        counts["training_routines"] = (
+            TrainingRoutine.objects.filter(owner=user)
+            .delete()[1].get("training.TrainingRoutine", 0)
+        )
+        counts["training_exercises"] = (
+            Exercise.objects.filter(owner=user)
+            .delete()[1].get("training.Exercise", 0)
+        )
+        counts["training_settings"] = (
+            TrainingSettings.objects.filter(user=user).delete()[0]
+        )
+        counts["activity_streaks"] = (
+            ActivityStreak.objects.filter(user=user).delete()[0]
+        )
+        # What they earned, and their switch. The badges themselves are
+        # Goatza's definitions and are never touched.
+        counts["user_badges"] = UserBadge.objects.filter(user=user).delete()[0]
+        counts["badge_settings"] = (
+            BadgeSettings.objects.filter(user=user).delete()[0]
+        )
 
         # OTPs live in the cache, not in a table (utils.otp_validation), so
         # "delete the OTP rows" is deleting these keys — before the email is

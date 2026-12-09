@@ -30,7 +30,6 @@ import uuid
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
-from django.db.models.functions import ExtractIsoYear, ExtractWeek
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_time
 from rest_framework.exceptions import (
@@ -51,6 +50,7 @@ from services.storage.validators import (
     allowed_image_extensions,
     validate_media,
 )
+from apps.streaks.services.streak_service import MAX_STREAK_WEEKS, StreakService
 from shared.tasks import delete_keys
 from utils.background_jobs import enqueue
 from apps.sports.models import Sport, SportPosition
@@ -65,10 +65,8 @@ class MatchService:
     # number is a 400 naming the stat, not a numeric-overflow 500 from the DB.
     MAX_STAT_VALUE = Decimal("999999.99")
 
-    # Bounds the backward walk in the streak calculation. Five years of weeks:
-    # far beyond any real streak, and a hard stop if a corrupt date range ever
-    # makes the set look continuous forever.
-    MAX_STREAK_WEEKS = 260
+    # Bounds the backward walk in the streak calculation (StreakService's).
+    MAX_STREAK_WEEKS = MAX_STREAK_WEEKS
 
     # =================================================================
     # GUARDS
@@ -893,56 +891,30 @@ class MatchService:
     @staticmethod
     def recompute_streak(user) -> MatchDiarySettings:
         """
-        Recompute the player's streak from scratch and write it to their diary
-        settings.
+        Recompute the player's streak and write it to their diary settings.
 
-        Streaks are counted in MATCH-WEEKS taken from the MATCH DATE, never
-        from when the row was written. A player who sits down on Sunday and
-        logs four weeks of backlog genuinely played four weeks running, and the
-        counter is a record of playing, not of app usage. It also means a
-        streak cannot be farmed by opening the app, and cannot be lost by
-        forgetting to.
+        The streak is now the SHARED activity streak (``apps/streaks``): weeks
+        with a played match OR a training session. For a player who only uses
+        the diary nothing changes — the same rule, the same weeks, the same
+        numbers. ``StreakService.recompute`` holds the rule (match weeks by
+        the MATCH DATE, a week counts once, played and not deleted only, the
+        grace week, the longest run recomputed so a delete can bring it down).
 
-        A week counts once however many matches were in it, and only PLAYED,
-        non-deleted entries count — a fixture is a plan, not a match.
+        Then the diary's own row, created here if this is the player's first
+        write, gets ``last_logged_at`` and the streak's two numbers. Returns
+        the diary settings, as it always did.
 
-        The current streak starts at this week if it has a match, and at LAST
-        week if it does not: on a Tuesday, a player who has not played yet has
-        not broken anything. If neither week has one, the streak is 0. From
-        there it walks backwards while each preceding week is present, bounded
-        at ``MAX_STREAK_WEEKS`` so a corrupt date can never spin.
-
-        The longest streak is the longest run anywhere in the history, and is
-        recomputed rather than accumulated — deleting matches has to be able to
-        bring it down, or it stops being a fact about the player.
-
-        One query for the weeks (grouped in the DB, not per row) and one write.
+        Last, AFTER COMMIT, the "On a roll" badge is re-evaluated: a logged
+        match can extend the shared streak it counts. Never breaks the match
+        write (``evaluate_safely``); the match responses don't change, the
+        in-app notification tells the player.
         """
-        weeks = set(
-            MatchEntry.objects
-            .filter(
-                user=user,
-                status=MatchEntry.Status.PLAYED,
-                is_deleted=False,
-            )
-            # Meta.ordering would otherwise be added to the SELECT and defeat
-            # the DISTINCT.
-            .order_by()
-            .annotate(
-                iso_year=ExtractIsoYear("date"),
-                iso_week=ExtractWeek("date"),
-            )
-            .values_list("iso_year", "iso_week")
-            .distinct()
-        )
-
-        current = MatchService._current_streak(weeks)
-        longest = MatchService._longest_streak(weeks)
+        streak = StreakService.recompute(user)
 
         settings, _ = MatchDiarySettings.objects.get_or_create(user=user)
 
-        settings.current_streak_weeks = current
-        settings.longest_streak_weeks = longest
+        settings.current_streak_weeks = streak.current_weeks
+        settings.longest_streak_weeks = streak.longest_weeks
         settings.last_logged_at = timezone.now()
         # auto_now only fires for fields listed in update_fields.
         settings.save(update_fields=[
@@ -952,63 +924,36 @@ class MatchService:
             "updated_at",
         ])
 
+        # Imported here: matches never imports badges at module level.
+        from apps.badges.services.badge_service import BadgeService
+
+        transaction.on_commit(
+            lambda: BadgeService.evaluate_safely(user, counters=["longest_streak_weeks"])
+        )
+
         return settings
+
+    # The week arithmetic moved to StreakService; these stay as thin wrappers
+    # (tests/test_streaks.py calls _longest_streak directly).
 
     @staticmethod
     def _iso_week(day) -> tuple:
         """``date`` → the ``(iso_year, iso_week)`` pair the streak counts in."""
-        calendar = day.isocalendar()
-        return (calendar[0], calendar[1])
+        return StreakService.iso_week(day)
 
     @staticmethod
     def _monday_of(week):
         """``(iso_year, iso_week)`` → that week's Monday, for date arithmetic."""
-        return datetime.date.fromisocalendar(week[0], week[1], 1)
+        return StreakService.monday_of(week)
 
     @staticmethod
-    def _current_streak(weeks) -> int:
-        """
-        How many weeks back the run reaches from now. See
-        :meth:`recompute_streak` for why it may start at last week.
-        """
-        if not weeks:
-            return 0
-
-        cursor = MatchService._iso_week(timezone.localdate())
-
-        if cursor not in weeks:
-            cursor = MatchService._iso_week(
-                MatchService._monday_of(cursor) - datetime.timedelta(days=7)
-            )
-
-        if cursor not in weeks:
-            return 0
-
-        streak = 0
-        while cursor in weeks and streak < MatchService.MAX_STREAK_WEEKS:
-            streak += 1
-            cursor = MatchService._iso_week(
-                MatchService._monday_of(cursor) - datetime.timedelta(days=7)
-            )
-
-        return streak
+    def _current_streak(weeks, today=None) -> int:
+        """How many weeks back the run reaches from ``today`` (default: now)."""
+        return StreakService.current_streak(
+            weeks, today if today is not None else timezone.localdate()
+        )
 
     @staticmethod
     def _longest_streak(weeks) -> int:
-        """The longest run of consecutive match-weeks anywhere in the history."""
-        if not weeks:
-            return 0
-
-        mondays = sorted(MatchService._monday_of(week) for week in weeks)
-
-        longest = 1
-        run = 1
-
-        for previous, current in zip(mondays, mondays[1:]):
-            if current - previous == datetime.timedelta(days=7):
-                run += 1
-            else:
-                run = 1
-            longest = max(longest, run)
-
-        return longest
+        """The longest run of consecutive active weeks anywhere in the history."""
+        return StreakService.longest_streak(weeks)

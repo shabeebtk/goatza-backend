@@ -72,6 +72,14 @@ urlpatterns = [
     # slashes, like every newer app.
     path('scouting/', include('apps.scouting.urls')),
 
+    # Training (X-Actor: user, a player acting as themselves) and the shared
+    # activity streak it feeds with the Match diary. No trailing slashes.
+    path('training/', include('apps.training.urls')),
+    path('streaks/', include('apps.streaks.urls')),
+    # A player's badges (X-Actor: user), and the profile read any signed-in
+    # actor may make. No trailing slashes.
+    path('badges/', include('apps.badges.urls')),
+
     # What the current actor's plan includes. Reads only; the pricing page's
     # anonymous read is /public/billing/plans.
     path('billing/', include('apps.billing.urls')),

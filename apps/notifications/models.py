@@ -87,6 +87,19 @@ class Notification(BaseUUIDModel):
         PROMOTED_TRIAL = "promoted_trial", "Promoted Trial"
         BOOST_ENDED = "boost_ended", "Boost Ended"
         BOOST_STOPPED = "boost_stopped", "Boost Stopped"
+        # Training (apps/training). PLATFORM notifications, like trial_digest:
+        # no actor, to the PERSON. TRAINING_REMINDER: their own reminder at
+        # the days and time they chose (training.send_reminders).
+        # STREAK_AT_RISK: Sunday evening, local time, when a streak of 2+
+        # weeks has nothing this week yet (training.streak_nudges). Copy comes
+        # from `data` alone (training_reminder_copy / streak_at_risk_copy).
+        TRAINING_REMINDER = "training_reminder", "Training Reminder"
+        STREAK_AT_RISK = "streak_at_risk", "Streak At Risk"
+        # Badges (apps/badges). PLATFORM-voiced, to the PERSON, IN-APP ONLY:
+        # no push (the session screen already shows a badge earned there; the
+        # list is the record). One per (player, badge, tier): the dedup key.
+        # Copy from `data` alone (badge_earned_copy).
+        BADGE_EARNED = "badge_earned", "Badge Earned"
         # future:
         # TRIAL = "trial"
         

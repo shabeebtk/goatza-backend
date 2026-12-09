@@ -139,10 +139,10 @@ class EntitlementsEndpointTests(BillingTestBase):
 
     def test_the_catalog_is_read_once(self):
         self.as_person(self.p1)
-        with self.assertNumQueries(1):
-            # Warm: only the usage count is a query — highlights, a player's
-            # one number to show. The role comes from the loaded user, and a
-            # player has no watchlist meter to count.
+        with self.assertNumQueries(2):
+            # Warm: only the usage counts are queries — a player's highlights
+            # and their training routines (person.training_routines). The role
+            # comes from the loaded user, and a player has no watchlist meter.
             entitlements.summary(entitlements.account_for_user(self.p1))
 
 

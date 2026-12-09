@@ -39,6 +39,18 @@ class FeatureKey(models.TextChoices):
     PERSON_HIGHLIGHTS = "person.highlights", "Highlight videos"
     PERSON_CV_DESIGNS = "person.cv_designs", "CV designs"
     PERSON_MATCH_STATS = "person.match_stats", "Advanced match stats"
+    PERSON_TRAINING_ROUTINES = (
+        "person.training_routines", "Custom training routines"
+    )
+    PERSON_TRAINING_HISTORY_DAYS = (
+        "person.training_history_days", "Training history"
+    )
+    PERSON_TRAINING_PRO_LIBRARY = (
+        "person.training_pro_library", "Pro drills, routines & programs"
+    )
+    PERSON_TRAINING_CARD_DESIGNS = (
+        "person.training_card_designs", "Training share card designs"
+    )
     PERSON_PROFILE_VIEWERS = "person.profile_viewers", "Who viewed your profile"
     PERSON_INSTANT_TRIAL_ALERTS = (
         "person.instant_trial_alerts", "Instant trial alerts"
@@ -123,6 +135,33 @@ FEATURES = {
         _switch(
             K.PERSON_MATCH_STATS, "Advanced match stats",
             default=False, free=False, pro=True,
+        ),
+        # Training (apps/training). The defaults are what everyone gets while
+        # plans are off, and they are EVERYTHING OPEN: no routine cap, the
+        # whole history, the Pro library (drills, routines, programs) and
+        # every card design. Training ships before plans go live, so nothing
+        # a player does today is gated.
+        _limit(
+            K.PERSON_TRAINING_ROUTINES, "Custom training routines",
+            "routines", "routine",
+            default=None, free=3, pro=None,
+            message="Your plan includes {count}. Delete one to add another.",
+            free_display="3 routines", pro_display="No limit",
+        ),
+        _limit(
+            K.PERSON_TRAINING_HISTORY_DAYS, "Training history", "days", "day",
+            default=None, free=90, pro=None,
+            message="Your plan shows the last {count}.",
+            free_display="90 days", pro_display="Full history",
+        ),
+        _switch(
+            K.PERSON_TRAINING_PRO_LIBRARY, "Pro drills, routines & programs",
+            default=True, free=False, pro=True,
+        ),
+        _switch(
+            K.PERSON_TRAINING_CARD_DESIGNS, "Training share card designs",
+            default=True, free=False, pro=True,
+            free_display="Classic", pro_display="4 designs",
         ),
         _switch(
             K.PERSON_PROFILE_VIEWERS, "Who viewed your profile",

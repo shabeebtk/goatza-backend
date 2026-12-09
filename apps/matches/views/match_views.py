@@ -59,6 +59,7 @@ from apps.matches.serializers.summary_serializers import (
 from apps.matches.services.diary_settings_services import DiarySettingsService
 from apps.matches.services.match_services import MatchService
 from apps.sports.models import Sport
+from apps.streaks.services.streak_service import StreakService
 from utils.errors import error_body, flatten_validation_error
 from utils.response import response_data
 from utils.validations import is_valid_uuid
@@ -596,10 +597,17 @@ class ShowcaseMatchSummaryAPIView(BaseAPIView):
                 year=_parse_year(request),
                 sport_id=_parse_sport_id(request),
             )
+            # The EFFECTIVE streak (a stored count goes stale when nobody
+            # writes); the diary's row is the fallback with no streak row yet.
+            current_weeks, longest_weeks = StreakService.effective_values(
+                owner,
+                settings.current_streak_weeks,
+                settings.longest_streak_weeks,
+            )
             payload.update({
                 "username": owner.username,
-                "current_streak_weeks": settings.current_streak_weeks,
-                "longest_streak_weeks": settings.longest_streak_weeks,
+                "current_streak_weeks": current_weeks,
+                "longest_streak_weeks": longest_weeks,
                 "is_owner": viewer is not None and viewer.id == owner.id,
             })
 

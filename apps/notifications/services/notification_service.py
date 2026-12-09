@@ -218,6 +218,47 @@ def trial_digest_copy(data) -> tuple:
     )
 
 
+def training_reminder_copy(data) -> tuple:
+    """
+    (title, body) for a training_reminder, from `data` alone. Shared with
+    grouping_service so in-app + push text can't drift.
+    """
+    done = int(data.get("done") or 0)
+    goal = int(data.get("goal") or 0)
+    streak = int(data.get("streak_weeks") or 0)
+    if done < goal:
+        body = f"{done} of {goal} sessions this week."
+    else:
+        body = "Weekly goal done. Keep it going?"
+    if streak >= 2:
+        body = f"{body} {streak}-week streak."
+    return "Time to train", body
+
+
+def streak_at_risk_copy(data) -> tuple:
+    """(title, body) for a streak_at_risk, from `data` alone."""
+    streak = int(data.get("streak_weeks") or 0)
+    return (
+        f"Keep your {streak}-week streak",
+        "Train or log a match today. The week ends tonight.",
+    )
+
+
+BADGE_TIER_LABELS = {"bronze": "Bronze", "silver": "Silver", "gold": "Gold"}
+
+
+def badge_earned_copy(data) -> tuple:
+    """
+    (title, body) for a badge_earned, from `data` alone: "Badge earned" /
+    "{name} · {Tier}". Shared with grouping_service (the list reads
+    "{title} · {body}").
+    """
+    name = str(data.get("name") or "A badge")
+    tier = str(data.get("tier") or "")
+    label = BADGE_TIER_LABELS.get(tier, tier.capitalize())
+    return "Badge earned", f"{name} · {label}" if label else name
+
+
 # Organization-members notifications, whose copy is built from `data` alone.
 ORG_MEMBER_TYPES = (
     Notification.Type.ORG_INVITE,
@@ -599,6 +640,16 @@ def build_notification_payload(notification: "Notification") -> dict:
 
     elif notification.type == Notification.Type.TRIAL_DIGEST:
         title, body = trial_digest_copy(notification.data)
+
+    elif notification.type == Notification.Type.TRAINING_REMINDER:
+        title, body = training_reminder_copy(notification.data)
+
+    elif notification.type == Notification.Type.STREAK_AT_RISK:
+        title, body = streak_at_risk_copy(notification.data)
+
+    elif notification.type == Notification.Type.BADGE_EARNED:
+        # Never pushed (in-app only); here so a payload built for it reads right.
+        title, body = badge_earned_copy(notification.data)
 
     elif notification.type == Notification.Type.PROMOTED_TRIAL:
         title, body = promoted_trial_copy(notification.data, actor_name)
@@ -1234,6 +1285,55 @@ class NotificationService:
                 return Notification.objects.create(dedup_key=dedup_key, **fields)
         except IntegrityError:
             return None
+
+    @staticmethod
+    def training_reminder(user, *, done, goal, streak_weeks, local_date):
+        """
+        The player's own training reminder (apps/training reminder_jobs).
+        NO ACTOR: Goatza is speaking. One per player per LOCAL day (the dedup
+        key): the job claims the settings row first, this is the belt.
+        """
+        notification = NotificationService._create_once(
+            f"training_reminder:{user.id}:{local_date.isoformat()}",
+            type=Notification.Type.TRAINING_REMINDER,
+            data={"done": done, "goal": goal, "streak_weeks": streak_weeks},
+            **NotificationService._recipient_kwargs(recipient_user=user),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
+
+    @staticmethod
+    def streak_at_risk(user, *, streak_weeks, week_monday):
+        """
+        Sunday evening's nudge for a streak with nothing this week yet. NO
+        ACTOR. One per player per ISO week (the dedup key, by its Monday), so
+        a second hourly run in the same hour is a no-op.
+        """
+        notification = NotificationService._create_once(
+            f"streak_at_risk:{user.id}:{week_monday.isoformat()}",
+            type=Notification.Type.STREAK_AT_RISK,
+            data={"streak_weeks": streak_weeks},
+            **NotificationService._recipient_kwargs(recipient_user=user),
+        )
+        if notification is not None:
+            _dispatch(notification)
+        return notification
+
+    @staticmethod
+    def badge_earned(user, *, badge_key, name, tier, icon):
+        """
+        A badge tier the player just earned (apps/badges, after commit). NO
+        ACTOR: Goatza is speaking. IN-APP ONLY: no _dispatch, no push (the
+        session screen shows it already; the list is the record). One per
+        (player, badge, tier): the dedup key, so a re-evaluation is a no-op.
+        """
+        return NotificationService._create_once(
+            f"badge_earned:{user.id}:{badge_key}:{tier}",
+            type=Notification.Type.BADGE_EARNED,
+            data={"badge_key": badge_key, "name": name, "tier": tier, "icon": icon},
+            **NotificationService._recipient_kwargs(recipient_user=user),
+        )
 
     @staticmethod
     def trial_match(actor_org, recipient_user, recruitment, reasons):

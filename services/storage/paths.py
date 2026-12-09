@@ -165,6 +165,21 @@ def build_object_name(upload_type: str) -> str:
     return str(uuid.uuid4())
 
 
+def training_media_key(exercise_id, extension: str) -> str:
+    """
+    Where an admin upload for a library exercise lands (ExerciseMediaService):
+    ``training/exercises/<exercise_id>/<uuid4 hex>.<ext>``. The one place the
+    key is spelled.
+
+    Random per upload, never overwritten: a replaced clip gets a NEW key (the
+    old object is deleted after commit), so a stale CDN copy can never be
+    served under the new file's URL. Outside ``users/`` and
+    ``organizations/``: it belongs to Goatza, not to an actor.
+    """
+    extension = str(extension).lstrip(".")
+    return f"training/exercises/{exercise_id}/{uuid.uuid4().hex}.{extension}"
+
+
 def sibling_key(key: str, extension: str) -> str:
     """
     A fresh `<uuid><extension>` key in the SAME folder as `key` — where the

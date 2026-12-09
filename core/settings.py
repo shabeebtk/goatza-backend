@@ -175,6 +175,15 @@ INSTALLED_APPS = [
     # A coach's or scout's private watchlists of players: lists, notes,
     # ratings, tags, stages. Private to the owner; the player is never told.
     'apps.scouting',
+    # The ONE active streak, in weeks, fed by played Match diary entries AND
+    # training sessions. Derived rows only (StreakService is the writer).
+    'apps.streaks',
+    # Training: the drill library, custom exercises, routines, sessions,
+    # personal bests, reminders. A player acting as themselves.
+    'apps.training',
+    # Badges: admin rows over a registry of counters (training today). Earned
+    # on reaching a tier's threshold, never taken away. BadgeService writes.
+    'apps.badges',
 
     # buildin apps 
     'django.contrib.admin',
@@ -478,6 +487,14 @@ REST_FRAMEWORK = {
         # Scouting writes (scouting.throttles.ScoutingWriteThrottle): every
         # POST / PATCH under /scouting/. Per USER; reads are never counted.
         'scouting_writes': '120/hour',
+        # Training writes (training.throttles.TrainingWriteThrottle): every
+        # POST / PATCH under /training/. Per USER; reads are never counted.
+        # Roomy: a session finish, a routine edit and the settings screen
+        # each write, and a re-sent finish counts too.
+        'training_writes': '240/hour',
+        # Badge writes (badges.throttles.BadgeWriteThrottle): marking badges
+        # seen and the profile switch. Per USER; reads are never counted.
+        'badges_writes': '120/hour',
         # Filing reports. Per USER, not per actor (see
         # moderation.throttles.ReportThrottle) — an actor-scoped bucket would
         # give one person a fresh ten for every org they belong to.
@@ -1080,6 +1097,40 @@ CELERY_BEAT_SCHEDULE = {
         "task": "enquiries.send_follow_up_reminders",
         "schedule": crontab(minute="*/10"),
         "options": {"expires": 540},
+    },
+
+    # ── Training ────────────────────────────────────────────────────────────
+
+    # Every 10 minutes: the players' own training reminders that are due
+    # (apps/training/services/reminder_jobs.py). Expires in 540s — the next
+    # tick picks up the same due rows, and each is claimed by a conditional
+    # UPDATE of next_reminder_at, so a player is told at most once.
+    "training.send_reminders": {
+        "task": "training.send_reminders",
+        "schedule": crontab(minute="*/10"),
+        "options": {"expires": 540},
+    },
+
+    # Hourly at minute 10: "Keep your {n}-week streak" for players whose LOCAL
+    # time is Sunday 18:00–18:59 (one per player per ISO week, the dedup
+    # key). Expires in 50 minutes — the next tick is a different local hour.
+    "training.streak_nudges": {
+        "task": "training.streak_nudges",
+        "schedule": crontab(minute=10),
+        "options": {"expires": 3000},
+    },
+
+    # ── Badges ──────────────────────────────────────────────────────────────
+
+    # Daily at 03:40, between the 03:30 location downgrade and the 03:45
+    # enquiry purge: the catch-up for players active in the last 48 hours
+    # (apps/badges/services/badge_jobs.py), awarding what an evaluation inside
+    # a request missed. Expires in 3 hours: a worker back by breakfast still
+    # runs it, and a missed night is covered by the 48-hour window.
+    "badges.evaluate_recent": {
+        "task": "badges.evaluate_recent",
+        "schedule": crontab(hour=3, minute=40),
+        "options": {"expires": 10800},
     },
 
     # ── Plans ───────────────────────────────────────────────────────────────
