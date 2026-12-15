@@ -2,10 +2,10 @@
 """
 The announcement endpoints.
 
-NOTHING HERE SENDS ANYTHING. The create endpoint writes the announcement and
-its outbox rows and returns; ``manage.py dispatch_announcements`` does the
-sending, off the request. See AnnouncementDelivery's model docstring for why
-that split is not optional in this codebase.
+NOTHING HERE SENDS ANYTHING ITSELF. The create endpoint writes the announcement
+and its outbox rows, and one background drain (``dispatch_announcements``)
+starts as soon as they commit; beat's 5-minute run sweeps up the rest. See
+AnnouncementDelivery's model docstring for why the sending is off the request.
 
 Visibility on the read side is the SELECTOR's job
 (``AnnouncementSelector.list_for_actor``), the same way recruitment visibility
@@ -186,9 +186,9 @@ class RecruitmentAnnouncementsAPIView(BaseAPIView):
 
             return response_data(
                 success=True,
-                # Deliberately "queued", not "sent": at this instant nothing
-                # has been delivered, and the org's next read of the delivery
-                # summary is what tells them it has.
+                # Deliberately "queued", not "sent": the drain has only just
+                # been started, and the org's next read of the delivery
+                # summary is what tells them it has finished.
                 message=(
                     f"Announcement queued for "
                     f"{announcement.recipients_count} recipient(s)"

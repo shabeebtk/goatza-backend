@@ -2,17 +2,20 @@
 """
 Announcements: an org speaking to the people on one recruitment.
 
-THE RULE THIS SERVICE IS BUILT AROUND: the request WRITES rows, a cron job
+THE RULE THIS SERVICE IS BUILT AROUND: the request WRITES rows, the drain
 SENDS them. ``create`` writes one ``AnnouncementDelivery`` per recipient per
-channel and returns without sending a single notification or email;
+channel and returns without sending a single notification or email itself;
 ``manage.py dispatch_announcements`` drains them.
 
-That is not caution, it is arithmetic. ``utils.emails.send_email_async`` is one
-daemon OS thread per email, ``utils.background_jobs.enqueue`` runs inline while
-CELERY_ENABLED is off, and the existing bulk fan-out is capped at 100. An
-announcement to 340 confirmed players sent from its own request would be 340
-OS threads and 340 inline FCM calls on a web dyno. See the
-``AnnouncementDelivery`` model docstring.
+THE DRAIN STARTS RIGHT AWAY. Once the rows are committed, ``_kick_drain``
+enqueues ONE run of it, so a message goes out in seconds. Celery beat runs the
+same drain every 5 minutes and is the safety net for whatever that run missed:
+a failed attempt, a send bigger than one run's limit, a process that died.
+
+One job for the whole send, never one per person. An announcement to 340
+confirmed players sent from its own request would be 340 OS threads and 340
+inline FCM calls on a web dyno. See the ``AnnouncementDelivery`` model
+docstring.
 
 The audience resolver is ONE function, ``audience_queryset``, shared by the
 recipients-count endpoint and the create path — so the number the org is shown
@@ -39,6 +42,10 @@ from apps.recruitments.models import (
     RecruitmentAnnouncement,
     RecruitmentApplication,
 )
+from apps.recruitments.tasks import (
+    dispatch_announcements as dispatch_announcements_task,
+)
+from utils.background_jobs import enqueue
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +99,24 @@ MAX_BULK_MESSAGE = 100
 def _local_now(recruitment):
     """Now, on the recruitment's own clock. The only reason the cap needs one."""
     return timezone.now().astimezone(recruitment.zoneinfo)
+
+
+def _kick_drain():
+    """
+    Start one drain of the outbox as soon as the rows just written commit.
+
+    Through ``enqueue``, so it runs on the worker when there is one and on this
+    process's background thread when Redis or the worker is down. Either way
+    the request does not wait for it.
+
+    SAFE TO OVERLAP with beat's 5-minute run, or with another send's kick: the
+    drain claims only PENDING rows under ``skip_locked``, and SENT is terminal,
+    so no row is ever sent twice.
+
+    A plain drain, not one announcement's: the task takes no announcement id,
+    a direct message has none to give, and rows go oldest first anyway.
+    """
+    enqueue(dispatch_announcements_task)
 
 
 class AnnouncementService:
@@ -249,15 +274,15 @@ class AnnouncementService:
         )
 
     # -----------------------------------------------------------------
-    # CREATE — writes rows, sends NOTHING
+    # CREATE — writes rows, then kicks the drain
     # -----------------------------------------------------------------
     @staticmethod
     @transaction.atomic
     def create(actor, recruitment, validated_data):
         """
-        Write the announcement and its outbox. Nothing is sent here: no
-        email, no notification, no enqueue. ``dispatch_announcements`` does
-        the sending, and that separation is the point of the feature.
+        Write the announcement and its outbox, then kick one drain. Nothing is
+        sent in here: ``dispatch_announcements`` does the sending, in the
+        background and only after this commits.
 
         Everything is one transaction, so an announcement can never exist
         without its deliveries — a half-written outbox would send to half the
@@ -318,6 +343,7 @@ class AnnouncementService:
 
         if rows:
             AnnouncementDelivery.objects.bulk_create(rows)
+            _kick_drain()
 
         # DISTINCT PEOPLE, not delivery rows. One application per
         # (recruitment, applicant) is a DB constraint, so this is the size of
@@ -343,9 +369,9 @@ class AnnouncementService:
     @transaction.atomic
     def create_direct(actor, recruitment, application_ids, body):
         """
-        Queue a private message to specific applicants. Writes rows and sends
-        NOTHING, exactly like an announcement — same outbox, same drain, same
-        daily cap.
+        Queue a private message to specific applicants. Writes rows and kicks
+        the drain, exactly like an announcement — same outbox, same drain,
+        same daily cap.
 
         NOT an announcement: no announcement row, nothing pinned, nothing on
         the posting. The org is messaging people, not publishing an update, and
@@ -433,6 +459,7 @@ class AnnouncementService:
 
         if rows:
             AnnouncementDelivery.objects.bulk_create(rows)
+            _kick_drain()
 
         logger.info(
             "AnnouncementService.create_direct | recruitment_id=%s | "

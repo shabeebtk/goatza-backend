@@ -1153,18 +1153,13 @@ class AnnouncementDelivery(BaseUUIDModel):
     THE OUTBOX. One row per (announcement, recipient, channel), written by the
     request and sent by ``manage.py dispatch_announcements``.
 
-    WHY THIS TABLE EXISTS. Three facts about this codebase, together:
-
-      * ``utils.background_jobs.enqueue`` has no callers and CELERY_ENABLED is
-        off by default, so a job dispatched today runs INLINE, in the request.
-      * ``utils.emails.send_email_async`` is one daemon OS THREAD per email.
-      * the existing bulk fan-out is capped at 100 and that is the tested
-        ceiling.
-
-    So an announcement to 340 confirmed players, sent from the request that
-    created it, would spawn 340 OS threads and make 340 inline FCM calls on a
-    web dyno. THE RULE IS THEREFORE: the request WRITES rows, a cron job SENDS
-    them. No exceptions, and no ``enqueue`` call on the create path.
+    WHY THIS TABLE EXISTS. An announcement to 340 confirmed players, sent
+    person by person from the request that created it, would spawn 340 email
+    threads and make 340 inline FCM calls on a web dyno, and a process that
+    died half way would leave no record of who was told. THE RULE IS
+    THEREFORE: the request WRITES rows, the drain SENDS them. The create path
+    enqueues exactly ONE drain once the rows commit (never a job per person),
+    and beat runs the same drain every 5 minutes for whatever is left.
 
     THE UNIQUE CONSTRAINT IS LOAD-BEARING, not hygiene. ``(announcement,
     application, channel)`` is what makes the drain idempotent and a re-queue a

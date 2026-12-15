@@ -293,7 +293,7 @@ class PublicOrganizationProfileAPIView(PublicAPIView):
             data = {
                 "type": TYPE_ORGANIZATION,
                 "profile": PublicOrganizationProfileSerializer(
-                    organization
+                    organization, context={"posts_count": total}
                 ).data,
                 "recruitments": RecruitmentListSerializer(
                     public_recruitments_for(organization), many=True

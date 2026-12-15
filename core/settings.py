@@ -1046,7 +1046,9 @@ TRIAL_DIGEST_HOUR = 18
 TRIAL_DIGEST_MINUTE = 30
 
 CELERY_BEAT_SCHEDULE = {
-    # Drain the announcement outbox. Every 5 minutes, expiring just under
+    # Drain the announcement outbox. THE SAFETY NET: each send already kicks
+    # one drain as it commits (AnnouncementService), so this is for what that
+    # run missed or had no room for. Every 5 minutes, expiring just under
     # that: a drain that waited out its slot is replaced by the next one,
     # which picks up the same PENDING rows anyway.
     "recruitments.dispatch_announcements": {

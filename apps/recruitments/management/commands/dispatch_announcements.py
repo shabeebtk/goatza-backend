@@ -2,18 +2,11 @@
 Drain the announcement outbox: send what the request only wrote down.
 
 WHY THIS COMMAND EXISTS. Creating an announcement writes one
-``AnnouncementDelivery`` row per recipient per channel and sends nothing. It
-has to, because of three facts about this codebase together:
-
-  * ``utils.background_jobs.enqueue`` has no callers and CELERY_ENABLED is off
-    by default, so a job dispatched from a request runs INLINE, in that
-    request.
-  * ``utils.emails.send_email_async`` is one daemon OS THREAD per email.
-  * the existing bulk fan-out is capped at 100 and that is the tested ceiling.
-
-An announcement to 340 confirmed players, sent from the request that created
-it, would therefore be 340 OS threads and 340 inline FCM calls on a web dyno.
-So: the request WRITES rows, this command SENDS them.
+``AnnouncementDelivery`` row per recipient per channel and sends nothing
+itself. An announcement to 340 confirmed players, sent person by person from
+the request that created it, would be 340 email threads and 340 inline FCM
+calls on a web dyno, with no record of who got it if the process died half
+way. So: the request WRITES rows, this command SENDS them.
 
 What one run does:
 
@@ -65,14 +58,17 @@ something the org has retracted.
 
 HOW IT RUNS
 
-  Render Cron (today):
+  Right away: ``AnnouncementService`` enqueues one run as soon as an
+  announcement or a direct message commits (the task in
+  ``apps/recruitments/tasks.py``, which calls this same command). With no
+  worker, ``enqueue`` runs it on the web process's background thread.
+
+  Every 5 minutes: Celery beat, the safety net. It picks up failed attempts
+  and whatever is left of a send bigger than --limit. With no beat running, a
+  Render Cron line does the same job:
       */5 * * * *  python manage.py dispatch_announcements
 
-  Celery beat (later, no code change): the task in
-  ``apps/recruitments/tasks.py`` calls this same command, so whichever
-  scheduler is in front of it runs identical code. CELERY_BEAT_SCHEDULE stays
-  empty until a worker actually exists — see CLAUDE.md, "Background jobs".
-
+  By hand:
     python manage.py dispatch_announcements --dry-run
     python manage.py dispatch_announcements --limit 200
     python manage.py dispatch_announcements --announcement <uuid>
@@ -130,7 +126,7 @@ ERROR_MAX = 255
 class Command(BaseCommand):
     help = (
         "Send pending announcement deliveries (in-app/push and email). "
-        "Designed to be run every few minutes by cron."
+        "Runs right after each send, and every few minutes as a safety net."
     )
 
     def add_arguments(self, parser):

@@ -15,7 +15,8 @@ is skipped. What is left is exactly ``visibility=PUBLIC``.
 from django.db.models import Q
 
 from apps.connections.services.follow_services import FollowService
-from core.constant import TYPE_USER
+from apps.moderation.selectors.blocked_filters import exclude_blocked
+from core.constant import TYPE_ORGANIZATION, TYPE_USER
 from apps.posts.models import Post
 
 
@@ -60,3 +61,22 @@ def profile_visibility_filter(actor, profile=None):
         visibility_filter |= Q(author_org=actor.organization)
 
     return visibility_filter
+
+
+def org_posts_count(organization, actor):
+    """
+    How many posts this viewer finds on an organization's Posts tab.
+
+    The same filters as ``ListPostsAPIView`` (live, visible to this viewer, no
+    block), so the number on the header is the number in the list: a
+    followers-only post is not counted for somebody who can't open it.
+
+    One COUNT per org, so only for a single profile. A LIST of organizations
+    that needs it must annotate its queryset instead.
+    """
+    profile = {"type": TYPE_ORGANIZATION, "id": organization.id}
+    queryset = Post.objects.filter(
+        is_deleted=False, author_org_id=organization.id
+    ).filter(profile_visibility_filter(actor, profile))
+
+    return exclude_blocked(queryset, actor).count()

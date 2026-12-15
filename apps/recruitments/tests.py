@@ -6120,12 +6120,13 @@ class TrialSettingsTests(APITestCase):
 
 
 # =====================================================================
-# ANNOUNCEMENTS - the request writes, the cron sends
+# ANNOUNCEMENTS - the request writes, the drain sends
 # =====================================================================
 
 from django.core.management import call_command
 
 from apps.notifications.models import Notification as NotificationModel
+from utils import background_jobs
 from apps.recruitments.models import (
     AnnouncementDelivery,
     RecruitmentAnnouncement,
@@ -6136,15 +6137,25 @@ from apps.recruitments.services.announcement_service import (
 )
 
 
+# The drain's own email call, so no test needs a mail server.
+DRAIN_EMAIL = (
+    "apps.recruitments.management.commands."
+    "dispatch_announcements.send_announcement_email"
+)
+
+
 class AnnouncementOutboxTests(APITestCase):
     """
-    An announcement is WRITTEN by the request and SENT by a cron job, and
-    that split is the feature, not an implementation detail: sending to 340
-    people from a web request would be 340 daemon email threads and 340
+    An announcement is WRITTEN by the request and SENT by the drain, which the
+    request kicks once, as soon as its rows commit. One job for the whole send:
+    340 people from a web request would be 340 daemon email threads and 340
     inline FCM calls (see AnnouncementDelivery's docstring).
 
-    So the first test here asserts a NEGATIVE - that creating one sends
-    nothing at all - and the rest check that the outbox drains exactly once.
+    So these check that nothing leaves before the commit, that everything has
+    left after it, and that the beat run behind it finds nothing to do.
+
+    A TestCase's transaction never commits, so the kick only runs inside
+    ``captureOnCommitCallbacks(execute=True)``.
     """
 
     TRIAL_DATE = date(2030, 7, 12)
@@ -6216,9 +6227,16 @@ class AnnouncementOutboxTests(APITestCase):
             self.org_actor, recruitment, self._payload(**overrides)
         )
 
-    # -- 1. it writes rows and sends NOTHING ----------------------
+    def _create_and_commit(self, recruitment, **overrides):
+        """Create, commit, and let the kicked drain run. Emails are faked."""
+        with patch(DRAIN_EMAIL, return_value=True) as send_email:
+            with self.captureOnCommitCallbacks(execute=True):
+                announcement = self._create(recruitment, **overrides)
+        return announcement, send_email
 
-    def test_create_writes_the_outbox_and_sends_nothing(self):
+    # -- 1. it writes rows, and sends nothing before they commit ---
+
+    def test_create_writes_the_outbox_and_sends_nothing_before_the_commit(self):
         trial = self._trial()
         self._application(trial, self._user("ann_a", "A"))
         self._application(trial, self._user("ann_b", "B"))
@@ -6230,7 +6248,7 @@ class AnnouncementOutboxTests(APITestCase):
         ) as blocking_email:
             announcement = self._create(trial)
 
-        # THE POINT OF THE WHOLE DESIGN: not one email, by either path...
+        # THE REQUEST ITSELF SENDS NOTHING: not one email, by either path...
         async_email.assert_not_called()
         blocking_email.assert_not_called()
         # ...and not one notification row.
@@ -6241,7 +6259,8 @@ class AnnouncementOutboxTests(APITestCase):
         )
 
         # ...and not one Goatza message either: the dm channel is written
-        # here and sent by the drain, like everything else.
+        # here and sent by the drain, like everything else. The drain waits for
+        # the commit, so it can never look for rows that are not there yet.
         self.assertFalse(Message.objects.exists())
 
         # What it DID write: one row per person per channel, all pending.
@@ -6328,19 +6347,13 @@ class AnnouncementOutboxTests(APITestCase):
             [here.id],
         )
 
-    # -- 4. the drain sends once, and only once -------------------
+    # -- 4. it goes out on commit, once, and only once ------------
 
-    def test_the_drain_sends_each_row_once(self):
+    def test_creating_one_sends_every_row_once(self):
         trial = self._trial()
         self._application(trial, self._user("drain_a", "A"))
-        announcement = self._create(trial)
-
-        with patch(
-            "apps.recruitments.management.commands."
-            "dispatch_announcements.send_announcement_email",
-            return_value=True,
-        ) as send_email:
-            call_command("dispatch_announcements", verbosity=0)
+        # Nobody runs the command here: the create is what starts the drain.
+        announcement, send_email = self._create_and_commit(trial)
 
         self.assertEqual(send_email.call_count, 1)
         self.assertEqual(
@@ -6359,13 +6372,9 @@ class AnnouncementOutboxTests(APITestCase):
             1,
         )
 
-        # A SECOND RUN IS A NO-OP. Only PENDING rows are claimed and SENT is
-        # terminal, so nobody is emailed twice.
-        with patch(
-            "apps.recruitments.management.commands."
-            "dispatch_announcements.send_announcement_email",
-            return_value=True,
-        ) as second_send:
+        # BEAT'S RUN BEHIND IT IS A NO-OP. Only PENDING rows are claimed and
+        # SENT is terminal, so nobody is emailed twice.
+        with patch(DRAIN_EMAIL, return_value=True) as second_send:
             call_command("dispatch_announcements", verbosity=0)
 
         second_send.assert_not_called()
@@ -6377,6 +6386,50 @@ class AnnouncementOutboxTests(APITestCase):
         )
         for delivery in announcement.deliveries.all():
             self.assertEqual(delivery.attempts, 1)
+
+    def test_an_audience_of_nobody_starts_no_drain(self):
+        trial = self._trial()
+        with patch(
+            "apps.recruitments.services.announcement_service.enqueue"
+        ) as enqueue:
+            self._create(trial)
+        enqueue.assert_not_called()
+
+    def _assert_the_fallback_delivers(self, trial, **broker):
+        with override_settings(CELERY_ENABLED=True), patch(
+            "celery.app.task.Task.apply_async",
+            side_effect=ConnectionError("broker is down"),
+        ) as publish, patch(
+            "utils.background_jobs.worker_state", return_value=broker["worker"]
+        ):
+            background_jobs.reset_dispatch_state()
+            self.addCleanup(background_jobs.reset_dispatch_state)
+            announcement, send_email = self._create_and_commit(trial)
+
+        self.assertEqual(send_email.call_count, 1)
+        self.assertEqual(
+            set(announcement.deliveries.values_list("state", flat=True)),
+            {"sent"},
+        )
+        return publish
+
+    def test_with_the_broker_down_the_drain_still_runs(self):
+        trial = self._trial()
+        self._application(trial, self._user("nobroker_a", "A"))
+        publish = self._assert_the_fallback_delivers(
+            trial, worker=background_jobs.WORKER_OK
+        )
+        # It was tried, it failed, and the drain ran here instead.
+        publish.assert_called()
+
+    def test_with_the_worker_dead_the_drain_still_runs(self):
+        trial = self._trial()
+        self._application(trial, self._user("noworker_a", "A"))
+        publish = self._assert_the_fallback_delivers(
+            trial, worker=background_jobs.WORKER_STALE
+        )
+        # A queue nobody is draining is never handed the job at all.
+        publish.assert_not_called()
 
     # -- 5. a skip is WRITTEN, never omitted ----------------------
 
@@ -6414,6 +6467,14 @@ class AnnouncementOutboxTests(APITestCase):
         summary = AnnouncementService.delivery_summaries([announcement.id])
         self.assertEqual(summary[str(announcement.id)]["skipped"], 1)
         self.assertEqual(summary[str(announcement.id)]["pending"], 2)
+
+        # The drain delivers those two and leaves the skip alone.
+        with patch(DRAIN_EMAIL, return_value=True) as send_email:
+            call_command("dispatch_announcements", verbosity=0)
+        send_email.assert_not_called()
+        summary = AnnouncementService.delivery_summaries([announcement.id])
+        self.assertEqual(summary[str(announcement.id)]["skipped"], 1)
+        self.assertEqual(summary[str(announcement.id)]["sent"], 2)
 
     # -- 6. the daily cap -----------------------------------------
 
@@ -6591,30 +6652,25 @@ class RecruitmentMessagingTests(APITestCase):
     # -- 3. the dm channel writes a real card message -------------
 
     def test_the_dm_channel_sends_a_shared_recruitment_message(self):
-        announcement = AnnouncementService.create(
-            self.org_actor, self.trial,
-            {
-                "title": "Venue has changed",
-                "body": "Gate 3.",
-                "audience": RecruitmentAnnouncement.Audience.ALL_APPLICANTS,
-                "session": None,
-            },
-        )
+        with patch(DRAIN_EMAIL, return_value=True):
+            with self.captureOnCommitCallbacks(execute=True):
+                announcement = AnnouncementService.create(
+                    self.org_actor, self.trial,
+                    {
+                        "title": "Venue has changed",
+                        "body": "Gate 3.",
+                        "audience": RecruitmentAnnouncement.Audience.ALL_APPLICANTS,
+                        "session": None,
+                    },
+                )
+                # Nothing was sent by the request: it leaves once this commits.
+                self.assertFalse(Message.objects.exists())
 
-        # A dm row was queued alongside the other two channels...
+        # A dm row was queued alongside the other two channels.
         self.assertEqual(
             set(announcement.deliveries.values_list("channel", flat=True)),
             {"dm", "notification", "email"},
         )
-        # ...and nothing was sent by the request.
-        self.assertFalse(Message.objects.exists())
-
-        with patch(
-            "apps.recruitments.management.commands."
-            "dispatch_announcements.send_announcement_email",
-            return_value=True,
-        ):
-            call_command("dispatch_announcements", verbosity=0)
 
         message = Message.objects.get()
         self.assertEqual(message.message_type, Message.Type.SHARED_RECRUITMENT)
@@ -6632,18 +6688,26 @@ class RecruitmentMessagingTests(APITestCase):
             message.conversation.status, Conversation.Status.ACTIVE
         )
 
-    # -- 4. message selected queues, and sends nothing ------------
+    # -- 4. message selected goes out on commit, once --------------
 
-    def test_message_selected_queues_rows_and_sends_nothing(self):
-        with patch("utils.emails.send_email_async") as async_email:
-            result = AnnouncementService.create_direct(
-                self.org_actor, self.trial,
-                [self.application.id], "Come at 7 instead of 8.",
-            )
+    def test_message_selected_reaches_the_player_without_the_command(self):
+        # The push is the player's notification of a direct message: it has no
+        # row of its own in the notifications list, like any chat message.
+        with patch(
+            "apps.messaging.tasks.push_message.run"
+        ) as push, patch("utils.emails.send_email_async") as async_email:
+            with self.captureOnCommitCallbacks(execute=True):
+                result = AnnouncementService.create_direct(
+                    self.org_actor, self.trial,
+                    [self.application.id], "Come at 7 instead of 8.",
+                )
+                # Not before the commit.
+                self.assertFalse(Message.objects.exists())
 
         self.assertEqual(result["queued"], 1)
         async_email.assert_not_called()
-        self.assertFalse(Message.objects.exists())
+        message = Message.objects.get()
+        push.assert_called_once_with(str(message.id))
 
         # A direct row: no announcement, the body on the row itself.
         delivery = AnnouncementDelivery.objects.get()
@@ -6651,14 +6715,21 @@ class RecruitmentMessagingTests(APITestCase):
         self.assertEqual(delivery.channel, "dm")
         self.assertEqual(delivery.direct_body, "Come at 7 instead of 8.")
         self.assertEqual(delivery.created_by_member_id, self.member.id)
-
-        call_command("dispatch_announcements", verbosity=0)
+        self.assertEqual(delivery.state, "sent")
 
         # TEXT, not a card: "come at 7 instead of 8" gains nothing from one.
-        message = Message.objects.get()
         self.assertEqual(message.message_type, Message.Type.TEXT)
         self.assertIsNone(message.shared_recruitment_id)
         self.assertEqual(message.content, "Come at 7 instead of 8.")
+        self.assertTrue(
+            ConversationParticipant.objects.filter(
+                conversation=message.conversation, user=self.player
+            ).exists()
+        )
+
+        # Beat's run behind it sends nothing twice.
+        call_command("dispatch_announcements", verbosity=0)
+        self.assertEqual(Message.objects.count(), 1)
 
     # -- 5. the reminder, once ------------------------------------
 

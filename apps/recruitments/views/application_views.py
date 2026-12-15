@@ -1023,8 +1023,8 @@ class MessageApplicantsAPIView(BaseAPIView):
 
             return response_data(
                 success=True,
-                # "queued", not "sent": nothing has been delivered at this
-                # instant and the client should not claim otherwise.
+                # "queued", not "sent": the drain has only just been started
+                # and the client should not claim it has finished.
                 message=f"Message queued for {queued} player(s)",
                 data=result,
             )
