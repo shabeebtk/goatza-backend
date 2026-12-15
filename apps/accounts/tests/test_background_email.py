@@ -210,3 +210,51 @@ class SendEmailTaskTests(TestCase):
         # rather than deliver a second copy — a duplicate OTP invalidates the
         # code the person is already typing.
         self.assertFalse(send_email_task.acks_late)
+
+
+class EmailThreadRoutingTests(TestCase):
+    """
+    Which emails leave the request thread when there is no worker.
+
+    Everything but an OTP goes to utils.background_jobs' in-process pool, so a
+    slow Resend never sits inside a sign-up or an apply. An OTP stays on the
+    request thread (``background=False``): the person is waiting on that
+    screen for the code, and it must be on its way before the answer is.
+    ``background`` is an enqueue option, never a task argument (the worker's
+    signature is EXPECTED_KWARGS above).
+    """
+
+    def test_send_email_async_defaults_to_the_pool(self):
+        with patch("utils.emails.enqueue") as enqueue:
+            send_email_async(SUBJECT, BODY, TO)
+
+        self.assertIs(enqueue.call_args.kwargs["background"], True)
+        self.assertNotIn("background", enqueue.call_args.kwargs["kwargs"])
+
+    def test_background_false_is_passed_through(self):
+        with patch("utils.emails.enqueue") as enqueue:
+            send_email_async(SUBJECT, BODY, TO, background=False)
+
+        self.assertIs(enqueue.call_args.kwargs["background"], False)
+        self.assertEqual(set(enqueue.call_args.kwargs["kwargs"]), EXPECTED_KWARGS)
+
+    def test_an_otp_email_stays_on_the_request_thread(self):
+        from utils import transactional_emails
+
+        with patch.object(transactional_emails, "send_email_async") as send:
+            transactional_emails.send_signup_otp_email(
+                name="Arjun", email=TO, otp="482913"
+            )
+
+        self.assertIs(send.call_args.kwargs["is_otp"], True)
+        self.assertIs(send.call_args.kwargs["background"], False)
+
+    def test_the_welcome_email_goes_to_the_pool(self):
+        from utils import transactional_emails
+
+        with patch.object(transactional_emails, "send_email_async") as send:
+            transactional_emails.send_welcome_email(name="Arjun", email=TO)
+
+        self.assertIs(send.call_args.kwargs["is_otp"], False)
+        self.assertIs(send.call_args.kwargs["background"], True)
+

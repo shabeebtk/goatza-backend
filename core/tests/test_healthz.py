@@ -28,6 +28,7 @@ from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from core.views import health_views
 from utils.background_jobs import WORKER_LAST_SEEN_KEY
 
 HEALTH_URL = "/healthz"
@@ -42,9 +43,24 @@ LOCMEM = {
     }
 }
 
+# The `channels` field reads CHANNEL_LAYERS, which depends on the machine's
+# DEBUG and REDIS_URL. The in-memory layer pins it to "ok" so the exact bodies
+# below don't change with the developer's .env; ChannelsHealthzTests covers
+# the other answers.
+IN_MEMORY_LAYER = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
+REDIS_LAYER = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {"hosts": [{"address": "redis://example.invalid:6379/0"}]},
+    }
+}
 
-@override_settings(CACHES=LOCMEM)
+
+@override_settings(CACHES=LOCMEM, CHANNEL_LAYERS=IN_MEMORY_LAYER)
 class HealthzTests(TestCase):
+
+    def setUp(self):
+        health_views.reset_channels_check()
 
     # =================================================================
     # HEALTHY
@@ -61,7 +77,10 @@ class HealthzTests(TestCase):
             # "worker" is "unknown" because no heartbeat has been written in
             # this process — which is NOT a failure and must not read as one.
             # WorkerHeartbeatHealthzTests below pins all three worker states.
-            {"status": "ok", "db": "ok", "redis": "ok", "worker": "unknown"},
+            {
+                "status": "ok", "db": "ok", "redis": "ok",
+                "worker": "unknown", "channels": "ok",
+            },
         )
 
     def test_the_probe_needs_no_authorization_header(self):
@@ -108,7 +127,7 @@ class HealthzTests(TestCase):
             res.json(),
             {
                 "status": "degraded", "db": "ok",
-                "redis": "degraded", "worker": "unknown",
+                "redis": "degraded", "worker": "unknown", "channels": "ok",
             },
         )
 
@@ -139,7 +158,7 @@ class HealthzTests(TestCase):
             res.json(),
             {
                 "status": "degraded", "db": "error",
-                "redis": "ok", "worker": "unknown",
+                "redis": "ok", "worker": "unknown", "channels": "ok",
             },
         )
 
@@ -167,7 +186,7 @@ class HealthzTests(TestCase):
             res.json(),
             {
                 "status": "degraded", "db": "error",
-                "redis": "degraded", "worker": "unknown",
+                "redis": "degraded", "worker": "unknown", "channels": "ok",
             },
         )
 
@@ -183,12 +202,15 @@ class HealthzTests(TestCase):
             res = self.client.get(HEALTH_URL)
 
         self.assertEqual(
-            sorted(res.json().keys()), ["db", "redis", "status", "worker"]
+            sorted(res.json().keys()),
+            ["channels", "db", "redis", "status", "worker"],
         )
         self.assertNotIn("password", res.content.decode())
 
 
-@override_settings(CACHES=LOCMEM, CELERY_WORKER_STALE_AFTER=180)
+@override_settings(
+    CACHES=LOCMEM, CELERY_WORKER_STALE_AFTER=180, CHANNEL_LAYERS=IN_MEMORY_LAYER
+)
 class WorkerHeartbeatHealthzTests(TestCase):
     """
     The ``worker`` component: reported in every state, acted on in none.
@@ -203,6 +225,7 @@ class WorkerHeartbeatHealthzTests(TestCase):
 
     def setUp(self):
         cache.clear()
+        health_views.reset_channels_check()
 
     def _write_heartbeat(self, age_seconds):
         cache.set(
@@ -277,3 +300,112 @@ class WorkerHeartbeatHealthzTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["worker"], "unknown")
         self.assertEqual(res.json()["redis"], "degraded")
+
+
+@override_settings(CACHES=LOCMEM)
+class ChannelsHealthzTests(TestCase):
+    """
+    The ``channels`` field: chat and live notifications need the Redis channel
+    layer, and without it they fail silently (messages never arrive), so the
+    probe says so. Like ``worker`` it is REPORTED, never acted on: the status
+    code still comes from the database alone.
+    """
+
+    def setUp(self):
+        health_views.reset_channels_check()
+        self.addCleanup(health_views.reset_channels_check)
+
+    @override_settings(CHANNEL_LAYERS=IN_MEMORY_LAYER)
+    def test_the_in_memory_layer_is_ok(self):
+        res = self.client.get(HEALTH_URL)
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["channels"], "ok")
+
+    @override_settings(
+        CHANNEL_LAYERS={
+            "default": {
+                "BACKEND": "channels_redis.core.RedisChannelLayer",
+                "CONFIG": {"hosts": [{"address": ""}]},
+            }
+        }
+    )
+    def test_a_redis_layer_with_no_address_is_missing(self):
+        # Production without REDIS_URL: the layer is configured, with nowhere
+        # to connect. Reported, and still a 200.
+        res = self.client.get(HEALTH_URL)
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["channels"], "missing")
+        self.assertEqual(res.json()["status"], "ok")
+
+    @override_settings(CHANNEL_LAYERS=REDIS_LAYER)
+    def test_a_redis_that_does_not_answer_is_an_error_at_200(self):
+        client = MagicMock()
+        client.ping.side_effect = ConnectionError("no route to host")
+
+        with patch("redis.Redis.from_url", return_value=client) as from_url:
+            res = self.client.get(HEALTH_URL)
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["channels"], "error")
+        # Bounded: a blackholed Redis must not hold the probe open.
+        kwargs = from_url.call_args.kwargs
+        self.assertEqual(kwargs["socket_connect_timeout"], 1)
+        self.assertEqual(kwargs["socket_timeout"], 1)
+        client.close.assert_called_once()
+
+    @override_settings(CHANNEL_LAYERS=REDIS_LAYER)
+    def test_a_redis_that_answers_is_ok(self):
+        client = MagicMock()
+        client.ping.return_value = True
+
+        with patch("redis.Redis.from_url", return_value=client):
+            res = self.client.get(HEALTH_URL)
+
+        self.assertEqual(res.json()["channels"], "ok")
+
+    @override_settings(CHANNEL_LAYERS=REDIS_LAYER)
+    def test_the_verdict_is_reused_for_thirty_seconds(self):
+        # Render polls every few seconds; one PING per poll would spend the
+        # Upstash allowance chat itself needs.
+        client = MagicMock()
+        client.ping.return_value = True
+
+        with patch("redis.Redis.from_url", return_value=client) as from_url:
+            for _ in range(5):
+                self.client.get(HEALTH_URL)
+
+        self.assertEqual(from_url.call_count, 1)
+
+    @override_settings(CHANNEL_LAYERS=REDIS_LAYER)
+    def test_the_verdict_is_probed_again_after_it_expires(self):
+        client = MagicMock()
+        client.ping.return_value = True
+
+        with patch("redis.Redis.from_url", return_value=client) as from_url, \
+                patch("core.views.health_views.time.monotonic") as clock:
+            clock.return_value = 1000.0
+            self.client.get(HEALTH_URL)
+            clock.return_value = 1000.0 + 31
+            self.client.get(HEALTH_URL)
+
+        self.assertEqual(from_url.call_count, 2)
+
+    @override_settings(CHANNEL_LAYERS=REDIS_LAYER)
+    def test_a_channels_failure_never_changes_the_status_code(self):
+        client = MagicMock()
+        client.ping.side_effect = ConnectionError("down")
+        broken_db = MagicMock()
+        broken_db.cursor.side_effect = Exception("could not connect to server")
+
+        with patch("redis.Redis.from_url", return_value=client):
+            healthy = self.client.get(HEALTH_URL)
+            health_views.reset_channels_check()
+            with patch("core.views.health_views.connection", broken_db):
+                sick = self.client.get(HEALTH_URL)
+
+        self.assertEqual(healthy.status_code, 200)
+        self.assertEqual(healthy.json()["status"], "ok")
+        self.assertEqual(sick.status_code, 503)
+        self.assertEqual(sick.json()["channels"], "error")

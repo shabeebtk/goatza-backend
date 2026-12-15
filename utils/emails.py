@@ -255,6 +255,7 @@ def send_email_async(
     delay_seconds=2,
     template=None,
     is_otp=False,
+    background=True,
 ):
     """
     Public function: non-blocking email sender
@@ -281,9 +282,16 @@ def send_email_async(
     treats that as a publish failure, which means the email still goes out
     inline and leaves an ERROR line naming the task \u2014 but it also parks the
     broker for the cooldown, so it is worth not doing.
+
+    ``background`` is NOT a task kwarg — it is enqueue's: False keeps the
+    inline fallback on the request thread instead of the in-process pool
+    (``utils.background_jobs``). The OTP senders pass False, so a sign-up,
+    login, reset, email-change or deletion code has been handed to Resend
+    before the response says it was sent. Everything else is left True.
     """
     enqueue(
         send_email_task,
+        background=background,
         kwargs={
             "subject": subject,
             "message": message,

@@ -227,7 +227,11 @@ class BackgroundJobsTests(TestCase):
         body = res.json()
 
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(set(body.keys()), {"status", "db", "redis", "worker"})
+        # "channels" (the realtime layer) is reported the same way, see
+        # core/tests/test_healthz.ChannelsHealthzTests.
+        self.assertEqual(
+            set(body.keys()), {"status", "db", "redis", "worker", "channels"}
+        )
         self.assertIn(body["worker"], {"ok", "stale", "unknown"})
 
 
@@ -462,3 +466,145 @@ class WorkerStaleDispatchTests(TestCase):
             background_jobs._dispatch(record)
 
         self.assertEqual(len(RAN), 1)
+
+
+# =====================================================================
+# THE THREAD POOL (no worker: inline jobs off the request thread)
+# =====================================================================
+
+POOL_RAN = []
+POOL_DONE = None  # a threading.Event, set by each pooled task
+
+
+@celery_app.task(name="core.tests.background_jobs.pooled")
+def pooled(tag):
+    import threading
+
+    POOL_RAN.append((tag, threading.current_thread().name))
+    POOL_DONE.set()
+
+
+@celery_app.task(name="core.tests.background_jobs.pooled_explode")
+def pooled_explode():
+    raise RuntimeError("pooled task blew up")
+
+
+@override_settings(CELERY_ENABLED=False, BACKGROUND_INLINE_ASYNC=True)
+class InlineThreadPoolTests(TestCase):
+    """
+    With no worker, a job used to run INSIDE the request that queued it, so a
+    slow Resend call held the sign-up or the application answer. Now it runs
+    on a small pool in the same process. Tests force BACKGROUND_INLINE_ASYNC
+    off everywhere else (a job a test asserts on must have run before the
+    assertion); these turn it back on and wait for the job explicitly.
+    """
+
+    def setUp(self):
+        import threading
+
+        global POOL_DONE
+        POOL_RAN.clear()
+        POOL_DONE = threading.Event()
+        background_jobs.reset_dispatch_state()
+
+    def _wait(self):
+        self.assertTrue(POOL_DONE.wait(timeout=5), "the pooled job never ran")
+
+    def test_a_job_runs_on_a_bgjob_thread_and_reports_background(self):
+        result = background_jobs._dispatch(pooled, args=("a",))
+
+        self.assertEqual(result, "background")
+        self._wait()
+        self.assertEqual(len(POOL_RAN), 1)
+        self.assertTrue(POOL_RAN[0][1].startswith("bgjob"), POOL_RAN[0][1])
+
+    def test_enqueue_hands_the_job_to_the_pool(self):
+        enqueue(pooled, args=("b",), on_commit=False)
+
+        self._wait()
+        self.assertEqual(POOL_RAN[0][0], "b")
+
+    def test_background_false_stays_on_the_calling_thread(self):
+        # OTP emails: the code must be on its way before the answer goes out.
+        import threading
+
+        result = background_jobs._dispatch(pooled, args=("c",), background=False)
+
+        self.assertEqual(result, "inline")
+        self.assertEqual(POOL_RAN, [("c", threading.current_thread().name)])
+
+    @override_settings(BACKGROUND_INLINE_ASYNC=False)
+    def test_the_setting_off_runs_inline_as_before(self):
+        import threading
+
+        self.assertEqual(background_jobs._dispatch(pooled, args=("d",)), "inline")
+        self.assertEqual(POOL_RAN, [("d", threading.current_thread().name)])
+
+    def test_a_raising_job_is_logged_and_the_pool_survives(self):
+        with self.assertLogs("utils.background_jobs", level="ERROR") as logs:
+            background_jobs._dispatch(pooled_explode)
+            # The next job proves the pool is still there; waiting for it
+            # also means the failing one (queued first) has finished.
+            background_jobs._dispatch(pooled, args=("after",))
+            self._wait()
+            background_jobs._get_executor().submit(lambda: None).result(timeout=5)
+
+        self.assertTrue(
+            any("background thread" in line for line in logs.output), logs.output
+        )
+        self.assertEqual(POOL_RAN[0][0], "after")
+
+    def test_old_connections_are_closed_before_and_after_each_job(self):
+        # A pool thread lives for the whole process: a connection it opened
+        # would otherwise outlive CONN_MAX_AGE, or one Postgres restart.
+        with patch.object(background_jobs, "close_old_connections") as close:
+            background_jobs._dispatch(pooled, args=("e",))
+            self._wait()
+            background_jobs._get_executor().submit(lambda: None).result(timeout=5)
+
+        self.assertEqual(close.call_count, 2)
+
+    def test_a_pool_that_refuses_work_runs_the_job_here(self):
+        import threading
+
+        refusing = MagicMock()
+        refusing.submit.side_effect = RuntimeError("cannot schedule new futures")
+
+        with patch.object(background_jobs, "_get_executor", return_value=refusing):
+            result = background_jobs._dispatch(pooled, args=("f",))
+
+        self.assertEqual(result, "inline")
+        self.assertEqual(POOL_RAN, [("f", threading.current_thread().name)])
+
+    def test_skip_fallback_still_runs_nothing(self):
+        self.assertEqual(
+            background_jobs._dispatch(pooled, args=("g",), fallback="skip"),
+            "skipped",
+        )
+        self.assertEqual(POOL_RAN, [])
+
+
+class InlineThreadCountTests(TestCase):
+
+    def test_four_threads_by_default(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("BACKGROUND_INLINE_THREADS", None)
+            self.assertEqual(background_jobs._inline_threads(), 4)
+
+    def test_the_env_var_sets_it(self):
+        with patch.dict(os.environ, {"BACKGROUND_INLINE_THREADS": "2"}):
+            self.assertEqual(background_jobs._inline_threads(), 2)
+
+    def test_nonsense_and_zero_fall_back_to_something_that_runs(self):
+        with patch.dict(os.environ, {"BACKGROUND_INLINE_THREADS": "lots"}):
+            self.assertEqual(background_jobs._inline_threads(), 4)
+        with patch.dict(os.environ, {"BACKGROUND_INLINE_THREADS": "0"}):
+            self.assertEqual(background_jobs._inline_threads(), 1)
+
+    def test_tests_never_run_jobs_on_the_pool(self):
+        # settings force it off under `manage.py test`, so every other test's
+        # "the email was sent" assertion sees a job that has already run.
+        from django.conf import settings
+
+        self.assertFalse(settings.BACKGROUND_INLINE_ASYNC)
+

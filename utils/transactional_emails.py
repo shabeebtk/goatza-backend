@@ -9,8 +9,9 @@ Design source of truth is ``email-template-reference/`` at the repo root. The
 per-email copy constants below are the strings from those files; the shared
 shell lives in ``templates/emails/base.html``.
 
-Sending is fire-and-forget through ``utils.emails.send_email_async`` (a daemon
-thread posting to Resend). Nothing in here raises: an email is a side effect of
+Sending is fire-and-forget through ``utils.emails.send_email_async`` — a
+Celery worker, or with Celery off the in-process job pool
+(``utils.background_jobs``); OTP codes stay on the request thread. Nothing in here raises: an email is a side effect of
 a request, and a template typo or a missing setting must not turn a successful
 signup into a 500. Same swallow-and-log reasoning as ``_notify_org`` in
 ``recruitments/services/application_service.py``.
@@ -215,15 +216,30 @@ def _send(subject, text_body, html_template, context, to_email, blocking=False):
         # them on every failed attempt and on permanent loss. is_otp is what
         # makes a lost signup code findable in Sentry as the thing it actually
         # is: a person who can never finish creating an account.
-        sender = send_email if blocking else send_email_async
-        result = sender(
-            subject=subject,
-            message=text_body,
-            to_email=to_email,
-            html_message=html,
-            template=html_template,
-            is_otp=html_template == OTP_TEMPLATE,
-        )
+        is_otp = html_template == OTP_TEMPLATE
+        if blocking:
+            result = send_email(
+                subject=subject,
+                message=text_body,
+                to_email=to_email,
+                html_message=html,
+                template=html_template,
+                is_otp=is_otp,
+            )
+        else:
+            # OTP codes stay on the request thread when Celery is off
+            # (background=False); every other email goes to the in-process
+            # pool so a slow Resend never sits inside a response. See
+            # utils.background_jobs.
+            result = send_email_async(
+                subject=subject,
+                message=text_body,
+                to_email=to_email,
+                html_message=html,
+                template=html_template,
+                is_otp=is_otp,
+                background=not is_otp,
+            )
         # send_email returns True/False; send_email_async returns None and
         # nothing can know the outcome, which is the point of it.
         return True if not blocking else bool(result)

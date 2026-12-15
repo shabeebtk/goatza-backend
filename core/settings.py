@@ -391,7 +391,7 @@ REST_FRAMEWORK = {
         # Changing the login email, shared by BOTH /user/email/change/
         # endpoints (see accounts.throttles.EmailChangeThrottle). Per USER.
         # Tight on two counts: initiate mails a code to an address the CALLER
-        # typed, and confirm is a guess at a 4-digit code.
+        # typed, and confirm is a guess at a 6-digit code (OTP_LENGTH).
         'email_change': '5/hour',
         # Changing the phone number (accounts.throttles.PhoneChangeThrottle).
         # Per USER, and looser — no mail leaves and no secret is guarded, but
@@ -856,21 +856,39 @@ FIREBASE_CLIENT_ID = os.getenv("FIREBASE_CLIENT_ID")
 # receive and break the websockets this layer exists to serve. The publish side
 # gets its bound from the connect timeout; the consumer side must not be
 # bounded here at all.
-CHANNEL_LAYERS = {
-    "default": {
-        "BACKEND": "channels_redis.core.RedisChannelLayer",
-        "CONFIG": {
-            "hosts": [
-                {
-                    "address": os.getenv("REDIS_URL"),
-                    "socket_connect_timeout": int(
-                        os.getenv("CHANNEL_LAYER_CONNECT_TIMEOUT") or 2
-                    ),
-                }
-            ],
+#
+# WITH NO REDIS_URL, chat cannot work in production — and it used to fail
+# SILENTLY: every websocket connect raised "Redis URL must specify one of the
+# following schemes" and the client sat on "Reconnecting…" forever. So:
+#   * DEBUG and no REDIS_URL → InMemoryChannelLayer. One process only, which
+#     is exactly what `runserver` / a local daphne is, so local chat works.
+#   * not DEBUG and no REDIS_URL → the Redis config stays (an in-memory layer
+#     across several Render instances would deliver to half the sockets and
+#     look like it works), and CHANNEL_LAYER_REDIS_MISSING makes
+#     MessagingConfig.ready() log ONE CRITICAL line at startup. /healthz
+#     reports it as "channels": "missing".
+CHANNEL_LAYER_REDIS_MISSING = not os.getenv("REDIS_URL") and not DEBUG
+
+if not os.getenv("REDIS_URL") and DEBUG:
+    CHANNEL_LAYERS = {
+        "default": {"BACKEND": "channels.layers.InMemoryChannelLayer"},
+    }
+else:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels_redis.core.RedisChannelLayer",
+            "CONFIG": {
+                "hosts": [
+                    {
+                        "address": os.getenv("REDIS_URL"),
+                        "socket_connect_timeout": int(
+                            os.getenv("CHANNEL_LAYER_CONNECT_TIMEOUT") or 2
+                        ),
+                    }
+                ],
+            },
         },
-    },
-}
+    }
 
 
 # ------ CACHE (auth refresh grace window + general) ------/
@@ -920,6 +938,22 @@ CACHE_FAILURE_COOLDOWN = int(os.getenv("CACHE_FAILURE_COOLDOWN") or 30)
 # in Redis with nothing draining them. utils/background_jobs.py is the one
 # dispatch path and CLAUDE.md ("Background jobs") holds the conventions.
 CELERY_ENABLED = os.getenv("CELERY_ENABLED", "False") == "True"
+
+# Where a job runs when it runs "inline" (Celery off, broker down, worker
+# stale): on a small per-process thread pool (True) or on the request thread
+# (False). Production has no worker, and on the request thread Resend's retry
+# loop sat inside the response — ~10s to apply to a trial on a bad day. The
+# pool size is BACKGROUND_INLINE_THREADS (default 4), read by
+# utils/background_jobs.py when the pool is first built.
+#
+# FORCED OFF UNDER `manage.py test`: hundreds of tests assert on the email or
+# push a request caused, right after the request, and a job on another thread
+# would make each of them a race. Off = exactly the old synchronous behaviour.
+_RUNNING_TESTS = len(sys.argv) > 1 and sys.argv[1] == "test"
+BACKGROUND_INLINE_ASYNC = (
+    os.getenv("BACKGROUND_INLINE_ASYNC", "True") == "True"
+    and not _RUNNING_TESTS
+)
 
 # Separate from REDIS_URL on purpose: the cache/channel-layer database is one
 # a test run can FLUSHDB (cache.clear()), and queued jobs must not live there.

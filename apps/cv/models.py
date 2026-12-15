@@ -9,10 +9,13 @@ model and it is called Settings.
 No soft delete. A CV is switched off, never removed, so the section choices a
 player made survive them turning it off and back on again.
 
-Private by default, and ``show_contact`` most of all: a large share of the
-players on Goatza are minors, and this is a page anybody holding the link can
-read. Nothing about the CV is visible until the owner takes two separate
-actions — making their profile public, and enabling the CV.
+ON by default, with ``show_contact`` OFF: a shared CV link that answered
+"This CV isn't available" for a player who never opened the settings screen
+was the product failing at its one job. What still keeps it private is the
+profile: the public CV needs ``UserProfile.is_public_profile`` as well, a minor
+never has one (``get_cv_user``), and the phone number is never on it unless the
+owner switches it on — a large share of the players on Goatza are minors, and
+this is a page anybody holding the link can read.
 """
 
 from django.db import models
@@ -25,7 +28,8 @@ class PlayerCVSettings(BaseUUIDModel):
     """
     One row per player, created lazily the first time they open the CV settings
     screen (GET /user/cv/settings get-or-creates it), so a first-time player
-    reads defaults rather than a 404.
+    reads defaults rather than a 404. A MISSING row means these defaults
+    everywhere it is read — enabled included (``get_cv_user``).
 
     The public CV is reachable only when BOTH ``is_enabled`` here and
     ``UserProfile.is_public_profile`` are true — see
@@ -38,9 +42,12 @@ class PlayerCVSettings(BaseUUIDModel):
         related_name="cv_settings"
     )
 
-    # Explicit opt-in. A player who never visits the settings screen has no
-    # public CV, whatever the state of their profile.
-    is_enabled = models.BooleanField(default=False)
+    # ON by default (cv 0003, which also switched every existing row on). It
+    # used to be an explicit opt-in, and a player who never found the settings
+    # screen shared a link that said "This CV isn't available". The privacy
+    # gate is the public profile, not this switch; turning it off still hides
+    # the CV.
+    is_enabled = models.BooleanField(default=True)
 
     # Phone only, never email — see cv.selectors.cv_selectors.cv_payload.
     # OFF by default: safeguarding, not preference.

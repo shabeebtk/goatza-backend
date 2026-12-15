@@ -1,7 +1,7 @@
 import uuid
 from decimal import Decimal
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.conf import settings
 from django.core.cache import cache
@@ -59,6 +59,18 @@ CLOUD = "democloud"
 # happened to carry, which is the opposite of the comment above.
 MEDIA_HOST = "https://media.goatza.test/v1"
 
+# A real R2Service against fake credentials (as apps/accounts/tests/
+# test_upload_signature.py does): presigning never opens a connection.
+FAKE_R2 = {
+    "FILE_STORAGE_PROVIDER": "r2",
+    "R2_ACCOUNT_ID": "testaccount",
+    "R2_ACCESS_KEY_ID": "test-access-key",
+    "R2_SECRET_ACCESS_KEY": "test-secret-key",
+    "R2_BUCKET": "test-bucket",
+    "MEDIA_PUBLIC_BASE_URL": MEDIA_HOST,
+}
+RECRUITMENT_PHOTO = {"content_type": "image/webp", "size_bytes": 800_000, "kind": "image"}
+
 
 @override_settings(MEDIA_PUBLIC_BASE_URL=MEDIA_HOST)
 class RecruitmentMediaPipelineTests(APITestCase):
@@ -107,20 +119,26 @@ class RecruitmentMediaPipelineTests(APITestCase):
             "HTTP_X_ACTOR_ID": str(self.org.id),
         }
 
-    def _public_id(self, org=None):
+    # A stored key is the WHOLE object key, extension included
+    # (`organizations/<org>/recruitments/<batch>/<uuid>.jpg`), and the URL is
+    # MEDIA_PUBLIC_BASE_URL + "/" + key (CLAUDE.md, Media). These helpers
+    # built the Cloudinary-era shape — a key with no extension and the
+    # extension only on the URL — which every attach since the R2 move
+    # refuses as "Public ID mismatch".
+    def _public_id(self, org=None, ext="jpg"):
         org = org or self.org
         return (
             f"organizations/{org.id}/recruitments/"
-            f"{uuid.uuid4()}/{uuid.uuid4()}"
+            f"{uuid.uuid4()}/{uuid.uuid4()}.{ext}"
         )
 
-    def _cloud_url(self, public_id, ext="jpg"):
-        return f"{MEDIA_HOST}/{public_id}.{ext}"
+    def _cloud_url(self, public_id):
+        return f"{MEDIA_HOST}/{public_id}"
 
     def _valid_media(self, media_type="image", ext="jpg"):
-        public_id = self._public_id()
+        public_id = self._public_id(ext=ext)
         return {
-            "file_url": self._cloud_url(public_id, ext),
+            "file_url": self._cloud_url(public_id),
             "public_id": public_id,
             "media_type": media_type,
             "order": 0,
@@ -150,64 +168,80 @@ class RecruitmentMediaPipelineTests(APITestCase):
     # ── long URL regression ──────────────────────────────────────
 
     def test_create_accepts_long_url(self):
-        # Real stored URLs (deep recruitment folder
-        # path) exceed the old 200-char URLField default. Regression for
-        # "value too long for type character varying(200)".
+        # Stored URLs can exceed the old 200-char URLField default. Regression
+        # for "value too long for type character varying(200)". An R2 URL on
+        # media.goatza.com is ~165 chars, so the length comes from a longer
+        # delivery base (a CDN path prefix) — the column must not care.
+        long_base = f"{MEDIA_HOST}/cdn-cache/{'x' * 40}"
         public_id = self._public_id()
-        long_url = (
-            f"https://media.goatza.test/"
-            f"v1783015360/{public_id}.jpg"
-        )
+        long_url = f"{long_base}/{public_id}"
         self.assertGreater(len(long_url), 200)
 
-        resp = self._create([
+        with override_settings(MEDIA_PUBLIC_BASE_URL=long_base):
+            resp = self._create([
             {
                 "file_url": long_url,
                 "public_id": public_id,
                 "media_type": "image",
                 "order": 0,
             }
-        ])
+            ])
 
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
         recruitment_id = resp.data["data"]["recruitment_id"]
         media = RecruitmentMedia.objects.get(recruitment_id=recruitment_id)
         self.assertEqual(media.file_url, long_url)
 
     # ── signature endpoint ───────────────────────────────────────
 
+    # The signature endpoint is POST-only now and declares every file up front
+    # (CLAUDE.md, "Upload: presigned PUT, one request per batch"); these used
+    # to GET it with a `count`, which answers 405. The rules they pin are the
+    # same: an org's recruitment batch lands in the org's folder, a person
+    # alone may not sign one.
+
+    @override_settings(**FAKE_R2)
     def test_signature_recruitments_org_member_ok(self):
-        resp = self.client.get(
+        resp = self.client.post(
             SIGNATURE_URL,
-            {"type": "recruitments", "count": 2, "org_id": str(self.org.id)},
+            {
+                "type": "recruitments",
+                "org_id": str(self.org.id),
+                "files": [RECRUITMENT_PHOTO, RECRUITMENT_PHOTO],
+            },
+            format="json",
             **self._org_headers(),
         )
 
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
         data = resp.data["data"]
         self.assertEqual(data["provider"], "r2")
         self.assertIn("temp_post_id", data)
         self.assertEqual(len(data["uploads"]), 2)
-        self.assertTrue(
-            data["uploads"][0]["folder"].startswith(
-                f"organizations/{self.org.id}/recruitments/"
+        for upload in data["uploads"]:
+            self.assertTrue(
+                upload["key"].startswith(
+                    f"organizations/{self.org.id}/recruitments/{data['temp_post_id']}/"
+                ),
+                upload["key"],
             )
-        )
 
+    @override_settings(**FAKE_R2)
     def test_signature_recruitments_plain_user_forbidden(self):
         # No org headers / org_id → resolves to a plain user actor.
-        resp = self.client.get(
+        resp = self.client.post(
             SIGNATURE_URL,
-            {"type": "recruitments", "count": 1},
+            {"type": "recruitments", "files": [RECRUITMENT_PHOTO]},
+            format="json",
         )
-        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN, resp.data)
 
     # ── create: media verification ───────────────────────────────
 
     def test_create_accepts_valid_media(self):
         resp = self._create([self._valid_media()])
 
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
         recruitment_id = resp.data["data"]["recruitment_id"]
         self.assertEqual(
             RecruitmentMedia.objects.filter(
@@ -326,7 +360,7 @@ class RecruitmentMediaPipelineTests(APITestCase):
                     **self._org_headers(),
                 )
 
-            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
             mock_storage.delete_file.assert_called_once_with(orphan_public_id)
 
 
@@ -3848,13 +3882,22 @@ class RecruitmentViewCountTests(APITestCase):
     def test_a_database_hiccup_does_not_break_the_detail_response(self):
         self.client.force_authenticate(user=self.player)
 
-        with patch.object(
-            Recruitment.objects, "filter",
-            side_effect=RuntimeError("connection reset"),
+        # Only the COUNTER's write fails. This used to patch
+        # Recruitment.objects.filter everywhere, which also broke the detail
+        # read itself (it filters Recruitment too) and so tested something
+        # nobody promised: a detail page with no database. The promise is
+        # that a failed view-count UPDATE never costs the reader the page.
+        broken = MagicMock()
+        broken.objects.filter.side_effect = RuntimeError("connection reset")
+        with patch(
+            "apps.recruitments.services.recruitment_view_service.Recruitment",
+            broken,
         ):
             resp = self._authed_detail()
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        broken.objects.filter.assert_called_once()
+        self.assertEqual(self._count(), 0)
 
     # ── and it stays owner-only everywhere else ──────────────────
 

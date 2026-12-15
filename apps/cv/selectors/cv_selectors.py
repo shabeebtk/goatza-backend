@@ -56,8 +56,12 @@ def get_cv_user(username):
         account, ``is_public_profile`` off)
       * the user is not a player
       * **the user is a minor**
-      * no settings row exists
       * the settings row exists with ``is_enabled`` False
+
+    A MISSING settings row is NOT one of them: it means the model defaults,
+    and the CV is on by default. The settings come back unsaved in that case
+    (``settings._state.adding``); ``CVService.record_view`` creates the row
+    the first time a view is actually counted.
     """
     user = get_public_user(username)
     if user is None:
@@ -85,13 +89,15 @@ def get_cv_user(username):
     if user.is_minor:
         return None
 
-    settings = (
-        PlayerCVSettings.objects
-        .filter(user=user, is_enabled=True)
-        .first()
-    )
+    settings = PlayerCVSettings.objects.filter(user=user).first()
 
     if settings is None:
+        # Never opened the settings screen: the defaults, unsaved. Not
+        # created here — a GET that writes a row for every player a crawler
+        # guesses is a write amplifier on an anonymous endpoint.
+        settings = PlayerCVSettings(user=user)
+
+    if not settings.is_enabled:
         return None
 
     # Prime the FK cache with the user we already have: the view counter reads

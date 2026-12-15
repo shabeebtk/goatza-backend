@@ -31,17 +31,33 @@ stop arriving and every log line says "queued". ``worker_state`` closes it. The
 worker writes a timestamp to the cache once a minute (``core.heartbeat``), and
 a dispatch that finds that timestamp OLD runs the job here instead of handing
 it to a worker that is not there.
+
+"HERE" MEANS THIS PROCESS, NOT THIS REQUEST. Production runs with no worker
+(CELERY_ENABLED off), and running a job on the request thread put Resend's
+three-attempt retry inside the response: applying to a trial took ~10s and
+verifying a signup code ~5s on a bad Resend day. So an inline job runs on a
+small per-process thread pool (``BACKGROUND_INLINE_THREADS``, threads named
+"bgjob") and the request returns as soon as the job is handed over. Tests set
+``BACKGROUND_INLINE_ASYNC`` False (core/settings.py), which keeps the old
+synchronous behaviour exactly, so an assertion right after a request still
+sees the email or push it caused.
+
+A caller that MUST finish on the request thread passes ``background=False``:
+the OTP emails do, so a code is on its way before the response says "sent".
 """
 
+import contextvars
 import logging
+import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from datetime import timezone as datetime_timezone
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import transaction
+from django.db import close_old_connections, transaction
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -53,6 +69,10 @@ QUEUED = "queued"
 INLINE = "inline"
 SKIPPED = "skipped"
 FAILED = "failed"
+# Handed to the in-process pool. The job has not run yet when this is
+# returned, so there is no honest "inline" or "failed" to report; the pool
+# thread logs which one it turned out to be.
+BACKGROUND = "background"
 
 FALLBACK_INLINE = "inline"
 FALLBACK_SKIP = "skip"
@@ -218,7 +238,79 @@ def _task_name(task):
     return getattr(task, "name", None) or repr(task)
 
 
-def _run_fallback(task, args, kwargs, fallback, options, reason):
+# THE IN-PROCESS POOL. Created on first use, not at import: a module-level
+# executor built at import would exist in a parent that later forks (a Celery
+# prefork worker), and the child would inherit an executor whose threads were
+# never copied across the fork. Built lazily, each process makes its own.
+_executor = None
+_executor_lock = threading.Lock()
+
+
+def _inline_threads():
+    try:
+        return max(1, int(os.getenv("BACKGROUND_INLINE_THREADS") or 4))
+    except ValueError:
+        return 4
+
+
+def _get_executor():
+    global _executor
+    with _executor_lock:
+        if _executor is None:
+            # SMALL ON PURPOSE. Each thread may hold a Postgres connection
+            # (CONN_MAX_AGE) and a job is mostly waiting on Resend or FCM, so
+            # four is plenty for one web process; a burst queues in memory
+            # rather than opening a connection per email.
+            _executor = ThreadPoolExecutor(
+                max_workers=_inline_threads(), thread_name_prefix="bgjob"
+            )
+        return _executor
+
+
+def _reset_executor_after_fork():
+    # The child's copy of the executor has no threads behind it and a lock
+    # that may have been held mid-fork. Forget both; the next job builds anew.
+    global _executor, _executor_lock
+    _executor = None
+    _executor_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):  # POSIX only; Windows never forks
+    os.register_at_fork(after_in_child=_reset_executor_after_fork)
+
+
+def _run_in_pool(task, args, kwargs, reason):
+    """
+    The body of one pooled job. Never raises: an exception escaping here would
+    be stored on a Future nobody reads, so it would vanish without the log
+    line that is the only trace a failed job leaves.
+    """
+    name = _task_name(task)
+    # A pool thread outlives requests, so Django's request_started /
+    # request_finished hooks never tidy its connection. Do it by hand, both
+    # sides: before, so a connection Postgres closed while the thread sat
+    # idle is not reused; after, so CONN_MAX_AGE is honoured here too.
+    close_old_connections()
+    try:
+        task(*args, **kwargs)
+    except Exception:
+        logger.error(
+            "background_jobs | inline run raised | task=%s | reason=%s | "
+            "mode=background thread",
+            name, reason, exc_info=True,
+        )
+    else:
+        logger.info(
+            "background_jobs | ran in background thread | task=%s | reason=%s",
+            name, reason,
+        )
+    finally:
+        close_old_connections()
+
+
+def _run_fallback(
+    task, args, kwargs, fallback, options, reason, *, background=True
+):
     name = _task_name(task)
 
     # A delay only means something to a worker. Whatever asked for it gets the
@@ -235,6 +327,25 @@ def _run_fallback(task, args, kwargs, fallback, options, reason):
             "background_jobs | skipped | task=%s | reason=%s", name, reason
         )
         return SKIPPED
+
+    if background and settings.BACKGROUND_INLINE_ASYNC:
+        try:
+            # copy_context: a ContextVar set by the caller (the admin
+            # connector's preview recorder is one) must still be visible to
+            # the job, and a pool thread does not inherit it by itself.
+            context = contextvars.copy_context()
+            _get_executor().submit(
+                context.run, _run_in_pool, task, args, kwargs, reason
+            )
+            return BACKGROUND
+        except Exception:
+            # A pool that refuses work is shutting down (interpreter exit) or
+            # broken. Running the job here is slower but still runs it.
+            logger.warning(
+                "background_jobs | pool refused the job, running on this "
+                "thread | task=%s | reason=%s",
+                name, reason, exc_info=True,
+            )
 
     try:
         # __call__ runs the task function in this thread, broker or not. Not
@@ -254,7 +365,10 @@ def _run_fallback(task, args, kwargs, fallback, options, reason):
     return INLINE
 
 
-def _dispatch(task, args=(), kwargs=None, *, fallback=FALLBACK_INLINE, **options):
+def _dispatch(
+    task, args=(), kwargs=None, *, fallback=FALLBACK_INLINE, background=True,
+    **options
+):
     """
     The dispatch itself, with no on_commit deferral. Returns one of QUEUED /
     INLINE / SKIPPED / FAILED so tests can assert which path ran; ``enqueue``
@@ -269,7 +383,8 @@ def _dispatch(task, args=(), kwargs=None, *, fallback=FALLBACK_INLINE, **options
 
     if not settings.CELERY_ENABLED:
         return _run_fallback(
-            task, args, kwargs, fallback, options, reason="celery disabled"
+            task, args, kwargs, fallback, options, reason="celery disabled",
+            background=background,
         )
 
     remaining = _cooldown_remaining()
@@ -280,7 +395,8 @@ def _dispatch(task, args=(), kwargs=None, *, fallback=FALLBACK_INLINE, **options
             name, remaining,
         )
         return _run_fallback(
-            task, args, kwargs, fallback, options, reason="broker cooldown"
+            task, args, kwargs, fallback, options, reason="broker cooldown",
+            background=background,
         )
 
     # BROKER UP, WORKER DEAD. Checked here, after the cooldown and before the
@@ -303,7 +419,8 @@ def _dispatch(task, args=(), kwargs=None, *, fallback=FALLBACK_INLINE, **options
                 "background_jobs | worker still stale | task=%s", name
             )
         return _run_fallback(
-            task, args, kwargs, fallback, options, reason="worker stale"
+            task, args, kwargs, fallback, options, reason="worker stale",
+            background=background,
         )
 
     try:
@@ -320,7 +437,8 @@ def _dispatch(task, args=(), kwargs=None, *, fallback=FALLBACK_INLINE, **options
             exc_info=True,
         )
         return _run_fallback(
-            task, args, kwargs, fallback, options, reason="publish failed"
+            task, args, kwargs, fallback, options, reason="publish failed",
+            background=background,
         )
 
     logger.info("background_jobs | queued | task=%s", name)
@@ -328,7 +446,8 @@ def _dispatch(task, args=(), kwargs=None, *, fallback=FALLBACK_INLINE, **options
 
 
 def enqueue(
-    task, args=(), kwargs=None, *, fallback=FALLBACK_INLINE, on_commit=True, **options
+    task, args=(), kwargs=None, *, fallback=FALLBACK_INLINE, on_commit=True,
+    background=True, **options
 ):
     """
     Dispatch ``task`` — to the worker if Celery is enabled and the broker is
@@ -341,6 +460,11 @@ def enqueue(
     emails and pushes: a job must never see a row its transaction has not
     committed yet, and a rolled-back request must not leave a job behind.
     Outside an atomic block Django runs the callback immediately.
+
+    ``background=False`` keeps an inline fallback on the calling thread even
+    when ``BACKGROUND_INLINE_ASYNC`` is on. Only for a job whose caller must
+    not answer before it has run (the OTP emails); everything else leaves it
+    True so a slow Resend or FCM never sits inside a response.
 
     Returns None — with ``on_commit=True`` nothing has happened yet when this
     returns, so there is no honest result to give. Never raises, except for a
@@ -355,7 +479,10 @@ def enqueue(
 
     def _run():
         try:
-            _dispatch(task, args, kwargs, fallback=fallback, **options)
+            _dispatch(
+                task, args, kwargs, fallback=fallback, background=background,
+                **options
+            )
         except Exception:
             # _dispatch guards every path it knows about; this catches the one
             # it does not, because an on_commit callback that raises would

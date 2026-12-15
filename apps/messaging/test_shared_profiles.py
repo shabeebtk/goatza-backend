@@ -280,12 +280,16 @@ class ShareProfileTests(MessagingShareTestCase):
     def test_notification_names_the_right_kind(self):
         conversation = self._mutual_conversation()
 
-        MessageService.send_shared_user_profile(
-            conversation=conversation,
-            sender_user=self.sender,
-            profile_user=self.author,
-            note="check them out",
-        )
+        # The notification row is written by messaging.push_message, which the
+        # send now hands to enqueue() after commit rather than running inline.
+        # A TestCase never commits, so the callback has to be run here.
+        with self.captureOnCommitCallbacks(execute=True):
+            MessageService.send_shared_user_profile(
+                conversation=conversation,
+                sender_user=self.sender,
+                profile_user=self.author,
+                note="check them out",
+            )
 
         notification = Notification.objects.get(recipient_user=self.receiver)
         self.assertEqual(notification.data["shared_kind"], "user_profile")
@@ -297,11 +301,13 @@ class ShareProfileTests(MessagingShareTestCase):
     def test_org_notification_names_the_right_kind(self):
         conversation = self._mutual_conversation()
 
-        MessageService.send_shared_org_profile(
-            conversation=conversation,
-            sender_user=self.sender,
-            profile_org=self.other_org,
-        )
+        # Written after commit, as above.
+        with self.captureOnCommitCallbacks(execute=True):
+            MessageService.send_shared_org_profile(
+                conversation=conversation,
+                sender_user=self.sender,
+                profile_org=self.other_org,
+            )
 
         notification = Notification.objects.get(recipient_user=self.receiver)
         self.assertEqual(notification.data["shared_kind"], "org_profile")

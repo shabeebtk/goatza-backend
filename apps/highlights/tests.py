@@ -1,3 +1,4 @@
+import uuid
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -22,6 +23,11 @@ from apps.legal.testing import accept_current_terms
 BASE_URL = "/highlights"
 CREATE_URL = f"{BASE_URL}/create"
 REORDER_URL = f"{BASE_URL}/reorder"
+STATS_URL = f"{BASE_URL}/stats"
+
+# A direct upload is only accepted from our own delivery origin
+# (validate_media), so the tests pin it instead of reading the developer's .env.
+MEDIA_BASE = "https://media.goatza.test"
 
 
 def list_url(username):
@@ -38,7 +44,8 @@ def view_url(highlight_id):
 
 @override_settings(
     # Six users per test; the real hasher makes setUp dominate the run.
-    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"]
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+    MEDIA_PUBLIC_BASE_URL=MEDIA_BASE,
 )
 class HighlightAPITestCase(APITestCase):
     """
@@ -160,12 +167,27 @@ class HighlightAPITestCase(APITestCase):
         headers = self._auth(viewer, org)
         return self.client.get(list_url(username or self.owner.username), **headers)
 
+    def _upload(self, user):
+        """
+        The fields of one direct upload, as the signature endpoint would have
+        keyed them: a fresh clip and its poster in ONE folder under the
+        player's own prefix. A direct create now proves all of that
+        (validate_media + validate_thumbnail) and requires the poster, so a
+        bare made-up URL is a 400.
+        """
+        folder = f"users/{user.id}/highlights"
+        name = uuid.uuid4()
+        public_id = f"{folder}/{name}.mp4"
+        return {
+            "file_url": f"{MEDIA_BASE}/{public_id}",
+            "public_id": public_id,
+            "thumbnail_url": f"{MEDIA_BASE}/{folder}/{name}.jpg",
+        }
+
     def _create(self, actor_user, payload=None, org=None):
         headers = self._auth(actor_user, org)
-        body = {
-            "file_url": "https://media.goatza.test/new.mp4",
-            "public_id": "goatza/highlights/new",
-        }
+        # A fresh upload per call, so ten creates are ten different clips.
+        body = self._upload(actor_user)
         body.update(payload or {})
         return self.client.post(CREATE_URL, body, format="json", **headers)
 
@@ -377,16 +399,15 @@ class HighlightCapTests(HighlightAPITestCase):
     """Ten clips per player, ninety seconds per clip (§1)."""
 
     def test_eleventh_highlight_is_rejected(self):
+        # Ten is person.highlights' number while plans are off (apps.billing),
+        # under the 30 ceiling, and its refusal is still this sentence.
         for i in range(10):
             self.assertEqual(
-                self._create(
-                    self.owner,
-                    {"public_id": f"goatza/highlights/{i}", "title": f"clip {i}"},
-                ).status_code,
+                self._create(self.owner, {"title": f"clip {i}"}).status_code,
                 status.HTTP_201_CREATED,
             )
 
-        resp = self._create(self.owner, {"public_id": "goatza/highlights/eleven"})
+        resp = self._create(self.owner)
 
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(
@@ -395,8 +416,15 @@ class HighlightCapTests(HighlightAPITestCase):
         )
         self.assertEqual(Highlight.objects.filter(user=self.owner).count(), 10)
 
+    # The hard cap is on durations WE measured: a promoted post video (and a
+    # media job's output). A direct upload's duration is client-reported and is
+    # clamped to NULL instead of refused (_direct_fields), so these two pin the
+    # boundary on the promote path, and the third shows the direct path's clamp.
+
     def test_clip_longer_than_ninety_seconds_is_rejected(self):
-        resp = self._create(self.owner, {"duration": 91})
+        _, media = self._video_post(duration=91)
+
+        resp = self._create(self.owner, {"source_media_id": str(media.id)})
 
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(
@@ -406,9 +434,18 @@ class HighlightCapTests(HighlightAPITestCase):
         self.assertFalse(Highlight.objects.exists())
 
     def test_exactly_ninety_seconds_is_allowed(self):
-        resp = self._create(self.owner, {"duration": 90})
+        _, media = self._video_post(duration=90)
+
+        resp = self._create(self.owner, {"source_media_id": str(media.id)})
 
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["data"]["duration"], 90)
+
+    def test_direct_upload_over_ninety_seconds_is_kept_without_a_duration(self):
+        resp = self._create(self.owner, {"duration": 91})
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(Highlight.objects.get(id=resp.data["data"]["id"]).duration)
 
     def test_new_clip_is_appended_to_the_end_of_the_rail(self):
         self._highlight(order=0)
@@ -655,7 +692,9 @@ class HighlightSoftDeleteTests(HighlightAPITestCase):
 
     def test_deleting_frees_a_slot_against_the_cap(self):
         for i in range(10):
-            self._create(self.owner, {"public_id": f"goatza/highlights/{i}"})
+            self.assertEqual(
+                self._create(self.owner).status_code, status.HTTP_201_CREATED
+            )
 
         self.assertEqual(
             self._create(self.owner).status_code, status.HTTP_400_BAD_REQUEST
@@ -666,7 +705,7 @@ class HighlightSoftDeleteTests(HighlightAPITestCase):
             self._delete(self.owner, oldest.id).status_code, status.HTTP_200_OK
         )
 
-        resp = self._create(self.owner, {"public_id": "goatza/highlights/replacement"})
+        resp = self._create(self.owner)
 
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         self.assertEqual(
@@ -688,37 +727,43 @@ class HighlightListQueryCountTests(HighlightAPITestCase):
     Highlight's own columns, so there is nothing to select_related and nothing
     that grows with the number of clips.
 
-    Owner / recruiter: 2 (resolve the username, fetch the clips).
-    Plain viewer:      3 (+ the follow EXISTS the visibility rules need).
+    Owner / recruiter: 4 (resolve the username, the two block checks, fetch
+                       the clips).
+    Plain viewer:      5 (+ the follow EXISTS the visibility rules need).
+
+    The block checks came with moderation (§1.5), after these numbers were
+    first written: has_blocked_me (the owner blocked this viewer → the same 404
+    as an unknown username) and hide_owned_content (a block either way → an
+    empty rail). One EXISTS each, whatever the size of the rail.
     """
 
     def _fill(self, count):
         for i in range(count):
             self._highlight(visibility=Highlight.Visibility.EVERYONE, order=i)
 
-    def test_owner_list_is_two_queries_regardless_of_size(self):
+    def test_owner_list_is_four_queries_regardless_of_size(self):
         self._fill(3)
         self._auth(self.owner)
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(4):
             self.client.get(list_url(self.owner.username))
 
         Highlight.objects.filter(user=self.owner).update(order=F("order") + 10)
         self._fill(6)
         self._auth(self.owner)
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(4):
             resp = self.client.get(list_url(self.owner.username))
         self.assertEqual(len(resp.data["data"]["results"]), 9)
 
-    def test_recruiter_list_is_two_queries(self):
+    def test_recruiter_list_is_four_queries(self):
         self._fill(5)
         self._auth(self.scout)
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(4):
             self.client.get(list_url(self.owner.username))
 
-    def test_plain_viewer_list_is_three_queries(self):
+    def test_plain_viewer_list_is_five_queries(self):
         self._fill(5)
         self._auth(self.follower)
-        with self.assertNumQueries(3):
+        with self.assertNumQueries(5):
             self.client.get(list_url(self.owner.username))
 
 

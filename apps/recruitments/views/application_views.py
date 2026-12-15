@@ -744,8 +744,16 @@ class ApplicationStatusAPIView(BaseAPIView):
                 application.recruitment
             )
 
+            # Answer with what was STORED, not what was asked for. A legacy
+            # word (an installed PWA still sends "invited" after the v3
+            # split) is mapped by the service, and echoing the request back
+            # told the client the row said "invited" while it said
+            # "trial_confirmed".
+            application.refresh_from_db(fields=["status"])
+            stored_status = application.status
+
             logger.info(
-                f"{TAG} | application={application.id} | status={to_status}"
+                f"{TAG} | application={application.id} | status={stored_status}"
             )
 
             return response_data(
@@ -753,7 +761,7 @@ class ApplicationStatusAPIView(BaseAPIView):
                 message="Status updated",
                 data={
                     "application_id": str(application.id),
-                    "status": to_status,
+                    "status": stored_status,
                     "status_counts": status_counts
                 }
             )

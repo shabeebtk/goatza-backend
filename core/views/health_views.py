@@ -37,7 +37,10 @@ only an unreachable Postgres is a 503.
 """
 
 import logging
+import threading
+import time
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
 from django.http import JsonResponse
@@ -60,6 +63,94 @@ ERROR = "error"
 # Reachable but not in use: the breaker is open, so reads miss and writes drop.
 # A warning, never a reason to recycle the container.
 DEGRADED = "degraded"
+# The channel layer has no Redis to talk to at all (REDIS_URL unset in
+# production): chat and live notifications cannot work. See CHANNEL_LAYERS.
+MISSING = "missing"
+
+# How long one channel-layer verdict is reused. Render polls every few
+# seconds; a Redis PING per poll would be thousands of commands a day against
+# an Upstash allowance that chat itself needs. In process memory, not the
+# cache, for the cache's own reason: Redis may be the thing that is down.
+_CHANNELS_TTL_SECONDS = 30
+_CHANNELS_PING_TIMEOUT = 1
+_channels_lock = threading.Lock()
+_channels_verdict = None  # (time.monotonic() reading, verdict)
+
+
+def _redis_address(layer_config):
+    """The first host's URL from a channels_redis CONFIG, or None."""
+    hosts = (layer_config.get("CONFIG") or {}).get("hosts") or []
+    if not hosts:
+        return None
+    host = hosts[0]
+    if isinstance(host, dict):
+        return host.get("address") or None
+    return host or None
+
+
+def _probe_channels():
+    layer = settings.CHANNEL_LAYERS.get("default") or {}
+    backend = layer.get("BACKEND", "")
+
+    if "redis" not in backend.lower():
+        # The in-memory layer (DEBUG without REDIS_URL) has nothing to be down.
+        return OK if backend else MISSING
+
+    address = _redis_address(layer)
+    if not address:
+        return MISSING
+
+    try:
+        # A plain synchronous client, built and dropped here: the layer's own
+        # pool is asyncio and lives on the consumers' event loop. Connect AND
+        # read are bounded, so a blackholed Redis costs this probe one second.
+        import redis
+
+        client = redis.Redis.from_url(
+            address,
+            socket_connect_timeout=_CHANNELS_PING_TIMEOUT,
+            socket_timeout=_CHANNELS_PING_TIMEOUT,
+        )
+        try:
+            client.ping()
+        finally:
+            client.close()
+        return OK
+    except Exception:
+        # WARNING, not ERROR: this repeats every 30s for the whole outage, and
+        # the cache backend's breaker already raises the Redis outage once.
+        logger.warning("healthz | channel layer (redis) ping failed", exc_info=True)
+        return ERROR
+
+
+def _check_channels():
+    """
+    ``"ok"`` | ``"missing"`` | ``"error"`` for the realtime channel layer,
+    reused for ``_CHANNELS_TTL_SECONDS``. Never raises.
+    """
+    global _channels_verdict
+    now = time.monotonic()
+    with _channels_lock:
+        cached = _channels_verdict
+    if cached is not None and now - cached[0] < _CHANNELS_TTL_SECONDS:
+        return cached[1]
+
+    try:
+        verdict = _probe_channels()
+    except Exception:
+        logger.warning("healthz | channel layer check failed", exc_info=True)
+        verdict = ERROR
+
+    with _channels_lock:
+        _channels_verdict = (now, verdict)
+    return verdict
+
+
+def reset_channels_check():
+    """Forget the cached channel-layer verdict. For tests."""
+    global _channels_verdict
+    with _channels_lock:
+        _channels_verdict = None
 
 
 def _check_database():
@@ -118,6 +209,8 @@ def _check_cache():
 @require_GET
 def healthz(request):
     """
+    (Every response also carries ``"channels"``: "ok" | "missing" | "error".)
+
     GET /healthz → 200 {"status": "ok",       "db": "ok",    "redis": "ok",       "worker": "ok"}
                    200 {"status": "degraded", "db": "ok",    "redis": "degraded", "worker": "unknown"}
                    503 {"status": "degraded", "db": "error", "redis": "ok",       "worker": "stale"}
@@ -149,6 +242,9 @@ def healthz(request):
     cache_ok = _check_cache()
     # Reads one cache key, writes nothing, and cannot raise.
     worker = worker_state()
+    # A config check, and for Redis a PING at most every 30s. Reported only:
+    # recycling the web service would not give it a REDIS_URL.
+    channels = _check_channels()
 
     # The status WORD covers both components; the status CODE covers only the
     # one Render should act on.
@@ -175,6 +271,11 @@ def healthz(request):
             # "ok" | "stale" | "unknown". Deliberately NOT folded into
             # ``status`` or the status code: see the docstring.
             "worker": worker,
+            # "ok" | "missing" | "error" — the realtime channel layer (chat,
+            # live notifications). Never folded into the status code, for the
+            # worker's reason: a restart cannot fix a missing REDIS_URL, and
+            # Render would recycle the service in a loop.
+            "channels": channels,
         },
         status=200 if db_ok else 503,
     )

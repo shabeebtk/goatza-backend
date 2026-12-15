@@ -14,14 +14,27 @@ python manage.py runserver
 ```
 
 Redis is optional in development. Without it the cache degrades to a no-op,
-background jobs run inline in the request, and realtime chat is the one thing
-that genuinely needs it.
+background jobs run inline (on a small in-process thread pool, not in the
+request), and realtime chat falls back to an in-memory channel layer while
+`DEBUG=True`. In production chat genuinely needs it: without `REDIS_URL` the
+app logs one CRITICAL line at startup and `/healthz` reports
+`"channels": "missing"`.
 
 ## Environment
 
 Most variables are described where they are read, in `core/settings.py`. The
 payment ones are listed here because getting them wrong takes money without
 giving a plan.
+
+### Background jobs without a worker
+
+With `CELERY_ENABLED` off (production today) a job "runs inline" — emails,
+pushes, R2 deletes. These decide where:
+
+| Var | Default | What |
+|-----|---------|------|
+| `BACKGROUND_INLINE_ASYNC` | `True` | `True` runs inline jobs on an in-process thread pool so the request returns without waiting for Resend or FCM; `False` runs them on the request thread (the old behaviour). Always off under `manage.py test`. OTP emails stay on the request thread either way. |
+| `BACKGROUND_INLINE_THREADS` | `4` | Size of that pool, per web process. Each thread may hold a Postgres connection. |
 
 ### Payments (Razorpay)
 

@@ -627,7 +627,8 @@ class MatchService:
             payload.get("match_type"),
             MatchEntry.MatchType,
             "Match type",
-            MatchEntry.MatchType.OTHER,
+            # The model's default (friendly), not a second opinion of it.
+            MatchEntry._meta.get_field("match_type").default,
         )
 
         minutes = MatchService._clean_minutes(payload.get("minutes_played"))

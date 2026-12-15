@@ -162,10 +162,13 @@ class MatchEntry(BaseUUIDModel):
     # that mostly returns nothing is worse than a text box.
     opponent_name = models.CharField(max_length=150, blank=True)
 
+    # FRIENDLY by default (matches 0002), not OTHER: most matches a young
+    # player logs are friendlies, and a diary where nearly every row reads
+    # "Other" says nothing. Existing rows were left as they were.
     match_type = models.CharField(
         max_length=20,
         choices=MatchType.choices,
-        default=MatchType.OTHER
+        default=MatchType.FRIENDLY
     )
 
     result = models.CharField(

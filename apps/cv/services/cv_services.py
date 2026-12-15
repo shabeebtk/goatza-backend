@@ -232,6 +232,15 @@ class CVService:
         ):
             return False
 
+        if settings._state.adding:
+            # get_cv_user handed back the DEFAULTS for a player with no row
+            # (the CV is on by default). The first counted view is what
+            # creates it — after the dedupe above, so a crawler re-reading the
+            # page creates at most one row per player, ever.
+            settings, _ = PlayerCVSettings.objects.get_or_create(
+                user_id=settings.user_id
+            )
+
         updated = PlayerCVSettings.objects.filter(pk=settings.pk).update(
             views_count=F("views_count") + 1
         )

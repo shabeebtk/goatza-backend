@@ -74,7 +74,7 @@ class EmailChangeThrottle(ScopedRateThrottle):
     Tighter than it looks like it needs to be, for two separate reasons.
     Initiate MAILS A CODE TO AN ADDRESS THE CALLER TYPED — an endpoint that
     sends attacker-chosen mail from Goatza's domain is a spam relay if it is
-    cheap. And confirm takes a 4-digit code (utils/otp_validation.py), so the
+    cheap. And confirm takes a 6-digit code (utils/otp_validation.OTP_LENGTH), so the
     rate limit is what stands between a stolen access token and guessing it.
 
     Keyed on the user, not the actor — an email address belongs to a person,

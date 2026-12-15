@@ -22,6 +22,7 @@ from apps.training import catalog
 from apps.training.errors import (
     SESSION_NOT_FOUND_MESSAGE,
     SUMMARY_NOT_FOUND_MESSAGE,
+    TrainingError,
     invalid,
     not_found,
 )
@@ -174,13 +175,13 @@ def bests(user) -> dict:
 # the profile line
 # ---------------------------------------------------------------------------
 
-def summary(actor, username) -> dict:
+def _summary_owner(actor, username):
     """
-    GET /training/summary/<username>. ONE not_found for every refusal, never
-    saying which (the ``get_showcase_user`` reasoning): no such username,
-    inactive or deletion requested, not a player, a block either way with the
-    viewer, or ``show_on_profile`` off (or no settings row) for anyone but the
-    owner. The owner always reads their own: a preview needs no toggle.
+    ``(owner, is_owner, shown)`` for GET /training/summary/<username>, or
+    raises the one not_found. THE RULE, in one place: ``summary`` answers with
+    it and ``summary_visible`` (the profile payload's
+    ``training_summary_visible``) asks it, so the flag can never promise a
+    summary the endpoint then 404s.
     """
     viewer = actor.user if actor is not None and actor.is_user else None
     owner = (
@@ -200,6 +201,27 @@ def summary(actor, username) -> dict:
     if not is_owner:
         if not shown or BlockService.is_blocked_between(actor, target_user=owner):
             raise not_found(SUMMARY_NOT_FOUND_MESSAGE)
+    return owner, is_owner, shown
+
+
+def summary_visible(actor, username) -> bool:
+    """Would GET /training/summary/<username> answer 200 for this actor?"""
+    try:
+        _summary_owner(actor, username)
+    except TrainingError:
+        return False
+    return True
+
+
+def summary(actor, username) -> dict:
+    """
+    GET /training/summary/<username>. ONE not_found for every refusal, never
+    saying which (the ``get_showcase_user`` reasoning): no such username,
+    inactive or deletion requested, not a player, a block either way with the
+    viewer, or ``show_on_profile`` off (or no settings row) for anyone but the
+    owner. The owner always reads their own: a preview needs no toggle.
+    """
+    owner, is_owner, shown = _summary_owner(actor, username)
 
     today = StreakService.today_for(owner)
     this_monday = today - datetime.timedelta(days=today.weekday())

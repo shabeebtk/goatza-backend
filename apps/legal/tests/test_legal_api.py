@@ -286,21 +286,22 @@ class UserDetailsLegalBlockTests(TestCase):
         res = self.client.get(DETAILS_URL)
 
         self.assertEqual(res.status_code, 200, res.data)
-        self.assertEqual(
-            res.data["data"]["legal"],
-            {"pending_documents": ["terms", "privacy"],
-             "requires_acceptance": True},
-        )
+        # The block also carries `accepted_versions` now (Settings prints it;
+        # pinned by test_the_block_reports_what_the_user_actually_accepted),
+        # so this compares the two keys it is about rather than the whole dict.
+        legal = res.data["data"]["legal"]
+        self.assertEqual(legal["pending_documents"], ["terms", "privacy"])
+        self.assertIs(legal["requires_acceptance"], True)
 
     def test_details_reports_a_cleared_user_as_not_requiring_acceptance(self):
         record_acceptance(user=self.user, documents=["terms", "privacy"])
 
         res = self.client.get(DETAILS_URL)
 
-        self.assertEqual(
-            res.data["data"]["legal"],
-            {"pending_documents": [], "requires_acceptance": False},
-        )
+        # The two keys this test is about (see above for accepted_versions).
+        legal = res.data["data"]["legal"]
+        self.assertEqual(legal["pending_documents"], [])
+        self.assertIs(legal["requires_acceptance"], False)
 
     def test_the_block_reports_what_the_user_actually_accepted(self):
         # Settings prints this next to each document. It is the user's OWN

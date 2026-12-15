@@ -53,6 +53,45 @@ from apps.organization.models import Organization, OrganizationMember
 logger = logging.getLogger(__name__)
 
 
+def _summary_flags(actor, user):
+    """
+    ``match_summary_visible`` / ``training_summary_visible``: whether
+    /matches/summary/<username> and /training/summary/<username> would answer
+    200 for this viewer. The profile screen calls them only when True, so a
+    player who keeps a summary private no longer costs every visitor a 404 in
+    the console and in Sentry.
+
+    ASKED OF THE SAME SELECTORS THE TWO VIEWS USE (``get_showcase_user``,
+    ``summary_visible``), never a copy of their rules — a flag that disagreed
+    with its endpoint would either hide a summary or bring the 404 back.
+
+    Never raises: the flags are an optimisation for the client, and the
+    profile must not fail over them. False on any error is the quiet answer.
+    """
+    # Imported here: accounts is imported by both apps, so a module-level
+    # import would be a cycle.
+    from apps.matches.selectors.summary_selectors import get_showcase_user
+    from apps.training.selectors.session_selectors import summary_visible
+
+    viewer = actor.user if actor is not None and actor.is_user else None
+    flags = {"match_summary_visible": False, "training_summary_visible": False}
+    try:
+        flags["match_summary_visible"] = (
+            get_showcase_user(user.username, viewer=viewer) is not None
+        )
+    except Exception:
+        logger.warning(
+            "GetUserDetails | match summary flag failed", exc_info=True
+        )
+    try:
+        flags["training_summary_visible"] = summary_visible(actor, user.username)
+    except Exception:
+        logger.warning(
+            "GetUserDetails | training summary flag failed", exc_info=True
+        )
+    return flags
+
+
 class GetUserDetails(BaseAPIView):
     LIST_TYPE_MINI = 'mini'
     LIST_TYPE_FULL = 'full'
@@ -99,6 +138,9 @@ class GetUserDetails(BaseAPIView):
             # The OTHER direction: the blocker sees a shell plus the flag that
             # drives "You blocked this account" + Unblock.
             user_data.update(profile_block_state(actor, user))
+
+            if list_type == self.LIST_TYPE_FULL:
+                user_data.update(_summary_flags(actor, user))
 
             return response_data(success=True, data=user_data)
         except User.DoesNotExist as e:
