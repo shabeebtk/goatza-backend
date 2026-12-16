@@ -26,8 +26,9 @@ and a ten-minute-old code is far more likely to have expired than to have been
 lost to an outage.
 """
 
+import hmac
 import logging
-import random
+import secrets
 
 from utils.cache import cache_delete, cache_get, cache_set
 from utils.cache_keys import CacheKeys
@@ -35,6 +36,12 @@ from utils.cache_keys import CacheKeys
 logger = logging.getLogger(__name__)
 
 OTP_EXPIRE_MINUTES = 10  # OTP valid for 10 minutes
+
+# Digits in every emailed code. SIX, not four: a 4-digit code is 9,000 guesses
+# and the per-endpoint throttles were all that stood between a stolen access
+# token and the email-change / deletion confirm. Always a STRING — leading
+# zeros are part of the code ("004213"), so nothing may int() it.
+OTP_LENGTH = 6
 
 # What the user is told. No "Redis", no "cache", no "storage" — they cannot act
 # on any of that. "In a moment" is true: the backend's cooldown is 30s.
@@ -64,7 +71,10 @@ def generate_otp(email: str, purpose: str = None) -> str:
     Passed, the code lands under its own key and can only be spent by a flow
     asking for the same purpose — see CacheKeys.email_otp.
     """
-    otp = str(random.randint(1001, 9999))
+    # secrets, not random: random is a seeded Mersenne Twister whose output
+    # can be predicted from earlier output, which is the one property a code
+    # that proves you own a mailbox must not have.
+    otp = f"{secrets.randbelow(10 ** OTP_LENGTH):0{OTP_LENGTH}d}"
     key = CacheKeys.email_otp(email, purpose)
 
     cache_set(key, otp, timeout=OTP_EXPIRE_MINUTES * 60)
@@ -97,9 +107,23 @@ def verify_otp(email: str, otp_input: str, purpose: str = None) -> bool:
     whether the code expired or the cache lost it. See the module docstring for
     why this half is not made to fail loudly.
     """
+    # STRINGS, compared as strings. A client that sends the code as a JSON
+    # number has already lost any leading zero, and int()-ing ours would lose
+    # it too — "004213" and 4213 must not both verify. Surrounding whitespace
+    # from a paste is the one thing forgiven.
+    if otp_input is None:
+        return False
+    otp_input = str(otp_input).strip()
+    if len(otp_input) != OTP_LENGTH or not (
+        otp_input.isascii() and otp_input.isdigit()
+    ):
+        return False
+
     key = CacheKeys.email_otp(email, purpose)
     otp = cache_get(key)
-    if otp and otp == otp_input:
+    # compare_digest: constant time, so response timing says nothing about
+    # how many leading digits were right.
+    if otp and hmac.compare_digest(str(otp), otp_input):
         cache_delete(key)  # invalidate after successful verification
         return True
 

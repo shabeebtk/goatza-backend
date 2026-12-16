@@ -165,6 +165,9 @@ class OrganizationProfile(BaseUUIDModel):
     # Denormalized counters (fast reads)
     followers_count = models.PositiveIntegerField(default=0)
     following_count = models.PositiveIntegerField(default=0)
+    # NOT MAINTAINED: nothing ever moves this one, so it is always 0. The org
+    # serializers count live (posts.selectors.org_posts_count). Never read it;
+    # the column only stays to avoid a migration.
     posts_count = models.PositiveIntegerField(default=0)
 
     # Governs the LOGGED-OUT web view only (GET /public/organization/<username>).

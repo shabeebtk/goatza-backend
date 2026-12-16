@@ -85,6 +85,25 @@ class CreateMatchTests(MatchDiaryTestCase):
 
         self.assertEqual(resp.data["data"]["status"], MatchEntry.Status.PLAYED)
 
+    def test_friendly_is_the_default_match_type(self):
+        """
+        Most matches a player logs without picking a type are friendlies, and
+        "Other" read as "something went wrong" in the diary (matches 0002).
+        """
+        resp = self._create()
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["data"]["match_type"], MatchEntry.MatchType.FRIENDLY)
+        self.assertEqual(
+            MatchEntry._meta.get_field("match_type").default,
+            MatchEntry.MatchType.FRIENDLY,
+        )
+
+    def test_a_chosen_match_type_is_kept(self):
+        resp = self._create(body={"match_type": "league"})
+
+        self.assertEqual(resp.data["data"]["match_type"], "league")
+
     def test_a_position_from_another_sport_is_rejected(self):
         resp = self._create(body={
             "sport": str(self.cricket.id),

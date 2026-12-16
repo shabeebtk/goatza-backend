@@ -1,3 +1,4 @@
+import jwt as pyjwt
 from django.conf import settings
 
 # Keep equal to SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"] (30 days).
@@ -23,6 +24,24 @@ def set_refresh_key_cookie(response, refresh_token):
         path="/",
         domain=_cookie_domain(),
     )
+
+
+def unverified_refresh_jti(raw):
+    """
+    The jti inside a refresh token, WITHOUT checking its signature, or None.
+
+    Good only for naming something that belongs to the token: its grace entry
+    (TokenRefreshAPIView) and its rate-limit bucket (TokenRefreshThrottle).
+    Anyone can write any jti, so never trust it, or any other claim read this
+    way, to say who is asking.
+    """
+    if not raw:
+        return None
+    try:
+        jti = pyjwt.decode(raw, options={"verify_signature": False}).get("jti")
+    except Exception:
+        return None
+    return jti if isinstance(jti, str) and jti else None
 
 
 def delete_refresh_key_cookie(response):

@@ -2,6 +2,7 @@ import logging
 from rest_framework import status
 from apps.notifications.models import Notification
 from apps.notifications.pagination import NotificationCursorPagination
+from apps.notifications.selectors.unread_selectors import other_accounts_unread
 from apps.notifications.services.grouping_service import NotificationGroupingService
 from utils.response import response_data 
 from core.views.base_views import BaseAPIView  
@@ -158,6 +159,12 @@ class MarkAllNotificationsReadAPIView(BaseAPIView):
         
 
 class NotificationUnreadCountAPIView(BaseAPIView):
+    """
+    GET /notifications/unread/count -> {count, other_accounts}
+
+    ``count`` is the current account's. ``other_accounts`` is the unread of
+    the accounts this person could switch to (unread_selectors).
+    """
 
     def get(self, request):
         TAG = "NotificationUnreadCountAPIView"
@@ -174,7 +181,12 @@ class NotificationUnreadCountAPIView(BaseAPIView):
             return response_data(
                 True,
                 "Unread count fetched",
-                data={"count": count}
+                data={
+                    "count": count,
+                    "other_accounts": other_accounts_unread(
+                        request.user, actor
+                    ),
+                }
             )
 
         except Exception as e:

@@ -234,11 +234,16 @@ class SharePostTests(MessagingShareTestCase):
     def test_share_notifies_recipient(self):
         conversation = self._mutual_conversation()
 
-        self.client.post(
-            SHARE_URL,
-            self._share_body(conversation_ids=[str(conversation.id)]),
-            format="json",
-        )
+        # The share's notification row is written by messaging.push_message,
+        # which the send now hands to enqueue() after commit (it used to run
+        # on the request thread). A TestCase never commits, so the callback
+        # has to be run here or no row is ever written.
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(
+                SHARE_URL,
+                self._share_body(conversation_ids=[str(conversation.id)]),
+                format="json",
+            )
 
         notification = Notification.objects.get(recipient_user=self.receiver)
         self.assertEqual(notification.type, Notification.Type.MESSAGE)
@@ -272,9 +277,11 @@ class SharePostTests(MessagingShareTestCase):
         )
         conversation = self._mutual_conversation()
 
-        MessageService.send_shared_post(
-            conversation=conversation, sender_user=self.sender, post=post,
-        )
+        # The row is written after commit (see test_share_notifies_recipient).
+        with self.captureOnCommitCallbacks(execute=True):
+            MessageService.send_shared_post(
+                conversation=conversation, sender_user=self.sender, post=post,
+            )
 
         notification = Notification.objects.get(recipient_user=self.receiver)
         self.assertIsNone(notification.post_id)
@@ -1383,11 +1390,39 @@ class MessageListQueryCountTests(MessagingShareTestCase):
 
 CLOUD = "democloud"
 
+# Chat media moved from Cloudinary to R2 (CLAUDE.md, "Media"), and these tests
+# were still Cloudinary-shaped: a bare public_id with the extension only on the
+# URL, and a URL host that matched only if the developer's .env happened to say
+# so. Now the stored key IS the object key, extension included (the attach
+# check compares it to the URL's key exactly), and a URL is ours only if it
+# starts with MEDIA_PUBLIC_BASE_URL — so that is pinned here instead of read
+# from the environment. The rest of FAKE_R2 lets the signature tests run a real
+# R2Service: presigning is local computation, no network is touched (the same
+# dict as apps/matches/tests/test_showcase_summary.py).
+MEDIA_BASE = "https://media.goatza.test"
+FAKE_R2 = {
+    "FILE_STORAGE_PROVIDER": "r2",
+    "R2_ACCOUNT_ID": "testaccount",
+    "R2_ACCESS_KEY_ID": "test-access-key",
+    "R2_SECRET_ACCESS_KEY": "test-secret-key",
+    "R2_BUCKET": "test-bucket",
+    "MEDIA_PUBLIC_BASE_URL": MEDIA_BASE,
+}
 
-def _media_url(public_id, ext="jpg"):
-    return f"https://media.goatza.test/{public_id}.{ext}"
+# A host that is not ours, for the "foreign URL" refusals.
+FOREIGN_BASE = f"https://res.cloudinary.com/{CLOUD}/upload"
 
 
+def _chat_key(folder, ext):
+    """A fresh object key in ``folder``, named the way the signature endpoint names it."""
+    return f"{folder}/{uuid.uuid4()}.{ext}"
+
+
+def _media_url(key):
+    return f"{MEDIA_BASE}/{key}"
+
+
+@override_settings(**FAKE_R2)
 class PhotoMessageTests(MessagingShareTestCase):
     """POST /conversations/<id>/messages/media — chat photos."""
 
@@ -1396,13 +1431,13 @@ class PhotoMessageTests(MessagingShareTestCase):
 
     def _payload(self, sender_user=None, sender_org=None, ext="jpg", **over):
         if sender_org is not None:
-            public_id = f"chat/organizations/{sender_org.id}/{uuid.uuid4()}"
+            public_id = _chat_key(f"chat/organizations/{sender_org.id}", ext)
         else:
             owner = sender_user or self.sender
-            public_id = f"chat/users/{owner.id}/{uuid.uuid4()}"
+            public_id = _chat_key(f"chat/users/{owner.id}", ext)
 
         body = {
-            "media_url": _media_url(public_id, ext),
+            "media_url": _media_url(public_id),
             "media_public_id": public_id,
             "width": 1080,
             "height": 1350,
@@ -1514,15 +1549,12 @@ class PhotoMessageTests(MessagingShareTestCase):
 
     def test_rejects_url_from_a_foreign_cloud(self):
         conversation = self._mutual_conversation()
-        public_id = f"chat/users/{self.sender.id}/{uuid.uuid4()}"
+        public_id = _chat_key(f"chat/users/{self.sender.id}", "jpg")
 
         response = self.client.post(
             self._media_endpoint(conversation),
             {
-                "media_url": (
-                    f"https://media.goatza.test/"
-                    f"v1/{public_id}.jpg"
-                ),
+                "media_url": f"{FOREIGN_BASE}/{public_id}",
                 "media_public_id": public_id,
             },
             format="json",
@@ -1534,7 +1566,7 @@ class PhotoMessageTests(MessagingShareTestCase):
 
     def test_rejects_public_id_outside_chat_folder(self):
         conversation = self._mutual_conversation()
-        public_id = f"users/{self.sender.id}/posts/{uuid.uuid4()}"
+        public_id = _chat_key(f"users/{self.sender.id}/posts", "jpg")
 
         response = self.client.post(
             self._media_endpoint(conversation),
@@ -1548,7 +1580,7 @@ class PhotoMessageTests(MessagingShareTestCase):
     def test_rejects_another_actors_chat_folder(self):
         conversation = self._mutual_conversation()
         # sender tries to claim a file in the receiver's chat folder
-        public_id = f"chat/users/{self.receiver.id}/{uuid.uuid4()}"
+        public_id = _chat_key(f"chat/users/{self.receiver.id}", "jpg")
 
         response = self.client.post(
             self._media_endpoint(conversation),
@@ -1561,8 +1593,8 @@ class PhotoMessageTests(MessagingShareTestCase):
 
     def test_rejects_url_public_id_mismatch(self):
         conversation = self._mutual_conversation()
-        signed = f"chat/users/{self.sender.id}/{uuid.uuid4()}"
-        other = f"chat/users/{self.sender.id}/{uuid.uuid4()}"
+        signed = _chat_key(f"chat/users/{self.sender.id}", "jpg")
+        other = _chat_key(f"chat/users/{self.sender.id}", "jpg")
 
         response = self.client.post(
             self._media_endpoint(conversation),
@@ -1622,21 +1654,32 @@ class PhotoMessageTests(MessagingShareTestCase):
 
     def test_service_rejects_foreign_url(self):
         conversation = self._mutual_conversation()
-        public_id = f"chat/users/{self.sender.id}/{uuid.uuid4()}"
+        public_id = _chat_key(f"chat/users/{self.sender.id}", "jpg")
 
         with self.assertRaises(InvalidMediaError):
             MessageService.send_image_message(
                 conversation=conversation,
                 sender_user=self.sender,
-                media_url=f"https://example.com/{public_id}.jpg",
+                media_url=f"https://example.com/{public_id}",
                 media_public_id=public_id,
             )
 
         self.assertEqual(Message.objects.count(), 0)
 
 
+@override_settings(**FAKE_R2)
 class ChatUploadSignatureTests(APITestCase):
-    """The signature endpoint issues a chat-scoped config for both actors."""
+    """
+    The signature endpoint issues a chat-scoped upload for both actors.
+
+    These used to GET the endpoint and read a Cloudinary ``folder`` +
+    ``signature``. Since the move to R2 it is POST-only, the client declares
+    its files up front, and each comes back as a presigned PUT whose ``key``
+    the server picked (CLAUDE.md, "Media") — so the folder is asserted on the
+    key now.
+    """
+
+    CHAT_PHOTO = {"content_type": "image/webp", "size_bytes": 800_000, "kind": "image"}
 
     def setUp(self):
         cache.clear()
@@ -1655,35 +1698,38 @@ class ChatUploadSignatureTests(APITestCase):
         )
         self.client.force_authenticate(user=self.user)
 
-    def test_user_gets_chat_signature(self):
-        response = self.client.get(
-            "/user/get/upload/signature", {"type": "chat"}
+    def _sign(self, **headers):
+        return self.client.post(
+            "/user/get/upload/signature",
+            {"type": "chat", "files": [self.CHAT_PHOTO]},
+            format="json",
+            **headers,
         )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_user_gets_chat_signature(self):
+        response = self._sign()
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         upload = response.data["data"]["uploads"][0]
         self.assertTrue(
-            upload["folder"].startswith(f"chat/users/{self.user.id}")
+            upload["key"].startswith(f"chat/users/{self.user.id}/"), upload["key"]
         )
-        self.assertIn("signature", upload)
+        self.assertEqual(upload["method"], "PUT")
+        self.assertTrue(upload["upload_url"])
 
     def test_org_gets_chat_signature(self):
-        response = self.client.get(
-            "/user/get/upload/signature",
-            {"type": "chat"},
+        response = self._sign(
             HTTP_X_ACTOR_TYPE="organization",
             HTTP_X_ACTOR_ID=str(self.org.id),
         )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         upload = response.data["data"]["uploads"][0]
         self.assertTrue(
-            upload["folder"].startswith(f"chat/organizations/{self.org.id}")
+            upload["key"].startswith(f"chat/organizations/{self.org.id}/"),
+            upload["key"],
         )
 
 
-def _video_url(public_id, ext="mp4"):
-    return f"https://media.goatza.test/{public_id}.{ext}"
-
-
+@override_settings(**FAKE_R2)
 class VideoMessageTests(MessagingShareTestCase):
     """POST /conversations/<id>/messages/media with media_type=video."""
 
@@ -1692,15 +1738,21 @@ class VideoMessageTests(MessagingShareTestCase):
 
     def _payload(self, sender_user=None, sender_org=None, ext="mp4", **over):
         if sender_org is not None:
-            public_id = f"chat/organizations/{sender_org.id}/{uuid.uuid4()}"
+            folder = f"chat/organizations/{sender_org.id}"
         else:
             owner = sender_user or self.sender
-            public_id = f"chat/users/{owner.id}/{uuid.uuid4()}"
+            folder = f"chat/users/{owner.id}"
+        public_id = _chat_key(folder, ext)
 
         body = {
             "media_type": "video",
-            "media_url": _video_url(public_id, ext),
+            "media_url": _media_url(public_id),
             "media_public_id": public_id,
+            # The poster frame is the client's now and REQUIRED (the
+            # serializer refuses a video without one, which is why the
+            # refusals below used to come back with no "data" at all). It
+            # must sit in the clip's own folder (_validate_chat_thumbnail).
+            "thumbnail_url": _media_url(_chat_key(folder, "jpg")),
             "width": 720,
             "height": 1280,
             "duration_ms": 8200,
@@ -1714,10 +1766,11 @@ class VideoMessageTests(MessagingShareTestCase):
 
     def test_send_video_as_user_actor(self):
         conversation = self._mutual_conversation()
+        payload = self._payload(sender_user=self.sender, caption="my goal")
 
         response = self.client.post(
             self._media_endpoint(conversation),
-            self._payload(sender_user=self.sender, caption="my goal"),
+            payload,
             format="json",
         )
 
@@ -1730,12 +1783,10 @@ class VideoMessageTests(MessagingShareTestCase):
         self.assertEqual(message.media_duration_ms, 8200)
         self.assertEqual(message.media_size_bytes, 5_000_000)
 
-        # thumbnail derived server-side from the public_id (never client-sent)
-        self.assertEqual(
-            message.media_thumbnail_url,
-            f"https://media.goatza.test/"
-            f"{message.media_public_id}.jpg",
-        )
+        # The poster is the one the client uploaded beside the clip. It used to
+        # be derived server-side from the public_id (a Cloudinary transform);
+        # nothing transforms on delivery any more, so it is stored as sent.
+        self.assertEqual(message.media_thumbnail_url, payload["thumbnail_url"])
 
         data = response.data["data"]
         self.assertEqual(data["message_type"], "video")
@@ -1813,16 +1864,13 @@ class VideoMessageTests(MessagingShareTestCase):
 
     def test_rejects_foreign_cloud(self):
         conversation = self._mutual_conversation()
-        public_id = f"chat/users/{self.sender.id}/{uuid.uuid4()}"
+        public_id = _chat_key(f"chat/users/{self.sender.id}", "mp4")
 
         response = self.client.post(
             self._media_endpoint(conversation),
             self._payload(
                 sender_user=self.sender,
-                media_url=(
-                    f"https://media.goatza.test/"
-                    f"v1/{public_id}.mp4"
-                ),
+                media_url=f"{FOREIGN_BASE}/{public_id}",
                 media_public_id=public_id,
             ),
             format="json",
@@ -1833,13 +1881,13 @@ class VideoMessageTests(MessagingShareTestCase):
 
     def test_rejects_another_actors_folder(self):
         conversation = self._mutual_conversation()
-        public_id = f"chat/users/{self.receiver.id}/{uuid.uuid4()}"
+        public_id = _chat_key(f"chat/users/{self.receiver.id}", "mp4")
 
         response = self.client.post(
             self._media_endpoint(conversation),
             self._payload(
                 sender_user=self.sender,
-                media_url=_video_url(public_id),
+                media_url=_media_url(public_id),
                 media_public_id=public_id,
             ),
             format="json",
@@ -1900,14 +1948,16 @@ class VideoMessageTests(MessagingShareTestCase):
 
     def test_service_rejects_long_video(self):
         conversation = self._mutual_conversation()
-        public_id = f"chat/users/{self.sender.id}/{uuid.uuid4()}"
+        folder = f"chat/users/{self.sender.id}"
+        public_id = _chat_key(folder, "mp4")
 
         with self.assertRaises(InvalidMediaError):
             MessageService.send_video_message(
                 conversation=conversation,
                 sender_user=self.sender,
-                media_url=_video_url(public_id),
+                media_url=_media_url(public_id),
                 media_public_id=public_id,
+                thumbnail_url=_media_url(_chat_key(folder, "jpg")),
                 duration_ms=120_000,
             )
 

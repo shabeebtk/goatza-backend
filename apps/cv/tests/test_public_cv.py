@@ -241,14 +241,18 @@ class CVNotFoundTests(CVTestCase):
             self._get().status_code, status.HTTP_404_NOT_FOUND
         )
 
-    def test_missing_settings_row_is_404(self):
-        """A player who has never opened the settings screen has no CV."""
+    def test_missing_settings_row_is_not_a_404(self):
+        """
+        The CV is ON by default (cv 0003): a player who has never opened the
+        settings screen has the model's defaults, which is a live CV. Only a
+        row saved with ``is_enabled`` False hides it now.
+        """
         self._user("nosettings", "No Settings")
         cache.clear()
 
         self.assertEqual(
             self._get(username="nosettings").status_code,
-            status.HTTP_404_NOT_FOUND,
+            status.HTTP_200_OK,
         )
 
     def test_private_profile_is_404_even_with_the_cv_enabled(self):
@@ -669,7 +673,8 @@ class CVSettingsEndpointTests(CVTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.data["data"]
-        self.assertFalse(data["is_enabled"])
+        # On by default since cv 0003; the phone number still needs opting in.
+        self.assertTrue(data["is_enabled"])
         self.assertFalse(data["show_contact"])
         self.assertTrue(data["show_career"])
         self.assertTrue(

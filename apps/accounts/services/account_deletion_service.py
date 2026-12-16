@@ -216,6 +216,10 @@ def initiate_account_deletion(user):
             "change your password."
         ),
         to_email=user.email,
+        # An OTP: stays on the request thread when Celery is off, like the
+        # other code emails (utils.emails.send_email_async).
+        is_otp=True,
+        background=False,
     )
 
     logger.info(f"Account deletion OTP sent | user={user.id}")

@@ -1,7 +1,7 @@
 import uuid
 from decimal import Decimal
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.conf import settings
 from django.core.cache import cache
@@ -59,6 +59,18 @@ CLOUD = "democloud"
 # happened to carry, which is the opposite of the comment above.
 MEDIA_HOST = "https://media.goatza.test/v1"
 
+# A real R2Service against fake credentials (as apps/accounts/tests/
+# test_upload_signature.py does): presigning never opens a connection.
+FAKE_R2 = {
+    "FILE_STORAGE_PROVIDER": "r2",
+    "R2_ACCOUNT_ID": "testaccount",
+    "R2_ACCESS_KEY_ID": "test-access-key",
+    "R2_SECRET_ACCESS_KEY": "test-secret-key",
+    "R2_BUCKET": "test-bucket",
+    "MEDIA_PUBLIC_BASE_URL": MEDIA_HOST,
+}
+RECRUITMENT_PHOTO = {"content_type": "image/webp", "size_bytes": 800_000, "kind": "image"}
+
 
 @override_settings(MEDIA_PUBLIC_BASE_URL=MEDIA_HOST)
 class RecruitmentMediaPipelineTests(APITestCase):
@@ -107,20 +119,26 @@ class RecruitmentMediaPipelineTests(APITestCase):
             "HTTP_X_ACTOR_ID": str(self.org.id),
         }
 
-    def _public_id(self, org=None):
+    # A stored key is the WHOLE object key, extension included
+    # (`organizations/<org>/recruitments/<batch>/<uuid>.jpg`), and the URL is
+    # MEDIA_PUBLIC_BASE_URL + "/" + key (CLAUDE.md, Media). These helpers
+    # built the Cloudinary-era shape — a key with no extension and the
+    # extension only on the URL — which every attach since the R2 move
+    # refuses as "Public ID mismatch".
+    def _public_id(self, org=None, ext="jpg"):
         org = org or self.org
         return (
             f"organizations/{org.id}/recruitments/"
-            f"{uuid.uuid4()}/{uuid.uuid4()}"
+            f"{uuid.uuid4()}/{uuid.uuid4()}.{ext}"
         )
 
-    def _cloud_url(self, public_id, ext="jpg"):
-        return f"{MEDIA_HOST}/{public_id}.{ext}"
+    def _cloud_url(self, public_id):
+        return f"{MEDIA_HOST}/{public_id}"
 
     def _valid_media(self, media_type="image", ext="jpg"):
-        public_id = self._public_id()
+        public_id = self._public_id(ext=ext)
         return {
-            "file_url": self._cloud_url(public_id, ext),
+            "file_url": self._cloud_url(public_id),
             "public_id": public_id,
             "media_type": media_type,
             "order": 0,
@@ -150,64 +168,80 @@ class RecruitmentMediaPipelineTests(APITestCase):
     # ── long URL regression ──────────────────────────────────────
 
     def test_create_accepts_long_url(self):
-        # Real stored URLs (deep recruitment folder
-        # path) exceed the old 200-char URLField default. Regression for
-        # "value too long for type character varying(200)".
+        # Stored URLs can exceed the old 200-char URLField default. Regression
+        # for "value too long for type character varying(200)". An R2 URL on
+        # media.goatza.com is ~165 chars, so the length comes from a longer
+        # delivery base (a CDN path prefix) — the column must not care.
+        long_base = f"{MEDIA_HOST}/cdn-cache/{'x' * 40}"
         public_id = self._public_id()
-        long_url = (
-            f"https://media.goatza.test/"
-            f"v1783015360/{public_id}.jpg"
-        )
+        long_url = f"{long_base}/{public_id}"
         self.assertGreater(len(long_url), 200)
 
-        resp = self._create([
+        with override_settings(MEDIA_PUBLIC_BASE_URL=long_base):
+            resp = self._create([
             {
                 "file_url": long_url,
                 "public_id": public_id,
                 "media_type": "image",
                 "order": 0,
             }
-        ])
+            ])
 
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
         recruitment_id = resp.data["data"]["recruitment_id"]
         media = RecruitmentMedia.objects.get(recruitment_id=recruitment_id)
         self.assertEqual(media.file_url, long_url)
 
     # ── signature endpoint ───────────────────────────────────────
 
+    # The signature endpoint is POST-only now and declares every file up front
+    # (CLAUDE.md, "Upload: presigned PUT, one request per batch"); these used
+    # to GET it with a `count`, which answers 405. The rules they pin are the
+    # same: an org's recruitment batch lands in the org's folder, a person
+    # alone may not sign one.
+
+    @override_settings(**FAKE_R2)
     def test_signature_recruitments_org_member_ok(self):
-        resp = self.client.get(
+        resp = self.client.post(
             SIGNATURE_URL,
-            {"type": "recruitments", "count": 2, "org_id": str(self.org.id)},
+            {
+                "type": "recruitments",
+                "org_id": str(self.org.id),
+                "files": [RECRUITMENT_PHOTO, RECRUITMENT_PHOTO],
+            },
+            format="json",
             **self._org_headers(),
         )
 
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
         data = resp.data["data"]
         self.assertEqual(data["provider"], "r2")
         self.assertIn("temp_post_id", data)
         self.assertEqual(len(data["uploads"]), 2)
-        self.assertTrue(
-            data["uploads"][0]["folder"].startswith(
-                f"organizations/{self.org.id}/recruitments/"
+        for upload in data["uploads"]:
+            self.assertTrue(
+                upload["key"].startswith(
+                    f"organizations/{self.org.id}/recruitments/{data['temp_post_id']}/"
+                ),
+                upload["key"],
             )
-        )
 
+    @override_settings(**FAKE_R2)
     def test_signature_recruitments_plain_user_forbidden(self):
         # No org headers / org_id → resolves to a plain user actor.
-        resp = self.client.get(
+        resp = self.client.post(
             SIGNATURE_URL,
-            {"type": "recruitments", "count": 1},
+            {"type": "recruitments", "files": [RECRUITMENT_PHOTO]},
+            format="json",
         )
-        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN, resp.data)
 
     # ── create: media verification ───────────────────────────────
 
     def test_create_accepts_valid_media(self):
         resp = self._create([self._valid_media()])
 
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
         recruitment_id = resp.data["data"]["recruitment_id"]
         self.assertEqual(
             RecruitmentMedia.objects.filter(
@@ -326,7 +360,7 @@ class RecruitmentMediaPipelineTests(APITestCase):
                     **self._org_headers(),
                 )
 
-            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
             mock_storage.delete_file.assert_called_once_with(orphan_public_id)
 
 
@@ -3848,13 +3882,22 @@ class RecruitmentViewCountTests(APITestCase):
     def test_a_database_hiccup_does_not_break_the_detail_response(self):
         self.client.force_authenticate(user=self.player)
 
-        with patch.object(
-            Recruitment.objects, "filter",
-            side_effect=RuntimeError("connection reset"),
+        # Only the COUNTER's write fails. This used to patch
+        # Recruitment.objects.filter everywhere, which also broke the detail
+        # read itself (it filters Recruitment too) and so tested something
+        # nobody promised: a detail page with no database. The promise is
+        # that a failed view-count UPDATE never costs the reader the page.
+        broken = MagicMock()
+        broken.objects.filter.side_effect = RuntimeError("connection reset")
+        with patch(
+            "apps.recruitments.services.recruitment_view_service.Recruitment",
+            broken,
         ):
             resp = self._authed_detail()
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        broken.objects.filter.assert_called_once()
+        self.assertEqual(self._count(), 0)
 
     # ── and it stays owner-only everywhere else ──────────────────
 
@@ -6077,12 +6120,13 @@ class TrialSettingsTests(APITestCase):
 
 
 # =====================================================================
-# ANNOUNCEMENTS - the request writes, the cron sends
+# ANNOUNCEMENTS - the request writes, the drain sends
 # =====================================================================
 
 from django.core.management import call_command
 
 from apps.notifications.models import Notification as NotificationModel
+from utils import background_jobs
 from apps.recruitments.models import (
     AnnouncementDelivery,
     RecruitmentAnnouncement,
@@ -6093,15 +6137,25 @@ from apps.recruitments.services.announcement_service import (
 )
 
 
+# The drain's own email call, so no test needs a mail server.
+DRAIN_EMAIL = (
+    "apps.recruitments.management.commands."
+    "dispatch_announcements.send_announcement_email"
+)
+
+
 class AnnouncementOutboxTests(APITestCase):
     """
-    An announcement is WRITTEN by the request and SENT by a cron job, and
-    that split is the feature, not an implementation detail: sending to 340
-    people from a web request would be 340 daemon email threads and 340
+    An announcement is WRITTEN by the request and SENT by the drain, which the
+    request kicks once, as soon as its rows commit. One job for the whole send:
+    340 people from a web request would be 340 daemon email threads and 340
     inline FCM calls (see AnnouncementDelivery's docstring).
 
-    So the first test here asserts a NEGATIVE - that creating one sends
-    nothing at all - and the rest check that the outbox drains exactly once.
+    So these check that nothing leaves before the commit, that everything has
+    left after it, and that the beat run behind it finds nothing to do.
+
+    A TestCase's transaction never commits, so the kick only runs inside
+    ``captureOnCommitCallbacks(execute=True)``.
     """
 
     TRIAL_DATE = date(2030, 7, 12)
@@ -6173,9 +6227,16 @@ class AnnouncementOutboxTests(APITestCase):
             self.org_actor, recruitment, self._payload(**overrides)
         )
 
-    # -- 1. it writes rows and sends NOTHING ----------------------
+    def _create_and_commit(self, recruitment, **overrides):
+        """Create, commit, and let the kicked drain run. Emails are faked."""
+        with patch(DRAIN_EMAIL, return_value=True) as send_email:
+            with self.captureOnCommitCallbacks(execute=True):
+                announcement = self._create(recruitment, **overrides)
+        return announcement, send_email
 
-    def test_create_writes_the_outbox_and_sends_nothing(self):
+    # -- 1. it writes rows, and sends nothing before they commit ---
+
+    def test_create_writes_the_outbox_and_sends_nothing_before_the_commit(self):
         trial = self._trial()
         self._application(trial, self._user("ann_a", "A"))
         self._application(trial, self._user("ann_b", "B"))
@@ -6187,7 +6248,7 @@ class AnnouncementOutboxTests(APITestCase):
         ) as blocking_email:
             announcement = self._create(trial)
 
-        # THE POINT OF THE WHOLE DESIGN: not one email, by either path...
+        # THE REQUEST ITSELF SENDS NOTHING: not one email, by either path...
         async_email.assert_not_called()
         blocking_email.assert_not_called()
         # ...and not one notification row.
@@ -6198,7 +6259,8 @@ class AnnouncementOutboxTests(APITestCase):
         )
 
         # ...and not one Goatza message either: the dm channel is written
-        # here and sent by the drain, like everything else.
+        # here and sent by the drain, like everything else. The drain waits for
+        # the commit, so it can never look for rows that are not there yet.
         self.assertFalse(Message.objects.exists())
 
         # What it DID write: one row per person per channel, all pending.
@@ -6285,19 +6347,13 @@ class AnnouncementOutboxTests(APITestCase):
             [here.id],
         )
 
-    # -- 4. the drain sends once, and only once -------------------
+    # -- 4. it goes out on commit, once, and only once ------------
 
-    def test_the_drain_sends_each_row_once(self):
+    def test_creating_one_sends_every_row_once(self):
         trial = self._trial()
         self._application(trial, self._user("drain_a", "A"))
-        announcement = self._create(trial)
-
-        with patch(
-            "apps.recruitments.management.commands."
-            "dispatch_announcements.send_announcement_email",
-            return_value=True,
-        ) as send_email:
-            call_command("dispatch_announcements", verbosity=0)
+        # Nobody runs the command here: the create is what starts the drain.
+        announcement, send_email = self._create_and_commit(trial)
 
         self.assertEqual(send_email.call_count, 1)
         self.assertEqual(
@@ -6316,13 +6372,9 @@ class AnnouncementOutboxTests(APITestCase):
             1,
         )
 
-        # A SECOND RUN IS A NO-OP. Only PENDING rows are claimed and SENT is
-        # terminal, so nobody is emailed twice.
-        with patch(
-            "apps.recruitments.management.commands."
-            "dispatch_announcements.send_announcement_email",
-            return_value=True,
-        ) as second_send:
+        # BEAT'S RUN BEHIND IT IS A NO-OP. Only PENDING rows are claimed and
+        # SENT is terminal, so nobody is emailed twice.
+        with patch(DRAIN_EMAIL, return_value=True) as second_send:
             call_command("dispatch_announcements", verbosity=0)
 
         second_send.assert_not_called()
@@ -6334,6 +6386,50 @@ class AnnouncementOutboxTests(APITestCase):
         )
         for delivery in announcement.deliveries.all():
             self.assertEqual(delivery.attempts, 1)
+
+    def test_an_audience_of_nobody_starts_no_drain(self):
+        trial = self._trial()
+        with patch(
+            "apps.recruitments.services.announcement_service.enqueue"
+        ) as enqueue:
+            self._create(trial)
+        enqueue.assert_not_called()
+
+    def _assert_the_fallback_delivers(self, trial, **broker):
+        with override_settings(CELERY_ENABLED=True), patch(
+            "celery.app.task.Task.apply_async",
+            side_effect=ConnectionError("broker is down"),
+        ) as publish, patch(
+            "utils.background_jobs.worker_state", return_value=broker["worker"]
+        ):
+            background_jobs.reset_dispatch_state()
+            self.addCleanup(background_jobs.reset_dispatch_state)
+            announcement, send_email = self._create_and_commit(trial)
+
+        self.assertEqual(send_email.call_count, 1)
+        self.assertEqual(
+            set(announcement.deliveries.values_list("state", flat=True)),
+            {"sent"},
+        )
+        return publish
+
+    def test_with_the_broker_down_the_drain_still_runs(self):
+        trial = self._trial()
+        self._application(trial, self._user("nobroker_a", "A"))
+        publish = self._assert_the_fallback_delivers(
+            trial, worker=background_jobs.WORKER_OK
+        )
+        # It was tried, it failed, and the drain ran here instead.
+        publish.assert_called()
+
+    def test_with_the_worker_dead_the_drain_still_runs(self):
+        trial = self._trial()
+        self._application(trial, self._user("noworker_a", "A"))
+        publish = self._assert_the_fallback_delivers(
+            trial, worker=background_jobs.WORKER_STALE
+        )
+        # A queue nobody is draining is never handed the job at all.
+        publish.assert_not_called()
 
     # -- 5. a skip is WRITTEN, never omitted ----------------------
 
@@ -6371,6 +6467,14 @@ class AnnouncementOutboxTests(APITestCase):
         summary = AnnouncementService.delivery_summaries([announcement.id])
         self.assertEqual(summary[str(announcement.id)]["skipped"], 1)
         self.assertEqual(summary[str(announcement.id)]["pending"], 2)
+
+        # The drain delivers those two and leaves the skip alone.
+        with patch(DRAIN_EMAIL, return_value=True) as send_email:
+            call_command("dispatch_announcements", verbosity=0)
+        send_email.assert_not_called()
+        summary = AnnouncementService.delivery_summaries([announcement.id])
+        self.assertEqual(summary[str(announcement.id)]["skipped"], 1)
+        self.assertEqual(summary[str(announcement.id)]["sent"], 2)
 
     # -- 6. the daily cap -----------------------------------------
 
@@ -6548,30 +6652,25 @@ class RecruitmentMessagingTests(APITestCase):
     # -- 3. the dm channel writes a real card message -------------
 
     def test_the_dm_channel_sends_a_shared_recruitment_message(self):
-        announcement = AnnouncementService.create(
-            self.org_actor, self.trial,
-            {
-                "title": "Venue has changed",
-                "body": "Gate 3.",
-                "audience": RecruitmentAnnouncement.Audience.ALL_APPLICANTS,
-                "session": None,
-            },
-        )
+        with patch(DRAIN_EMAIL, return_value=True):
+            with self.captureOnCommitCallbacks(execute=True):
+                announcement = AnnouncementService.create(
+                    self.org_actor, self.trial,
+                    {
+                        "title": "Venue has changed",
+                        "body": "Gate 3.",
+                        "audience": RecruitmentAnnouncement.Audience.ALL_APPLICANTS,
+                        "session": None,
+                    },
+                )
+                # Nothing was sent by the request: it leaves once this commits.
+                self.assertFalse(Message.objects.exists())
 
-        # A dm row was queued alongside the other two channels...
+        # A dm row was queued alongside the other two channels.
         self.assertEqual(
             set(announcement.deliveries.values_list("channel", flat=True)),
             {"dm", "notification", "email"},
         )
-        # ...and nothing was sent by the request.
-        self.assertFalse(Message.objects.exists())
-
-        with patch(
-            "apps.recruitments.management.commands."
-            "dispatch_announcements.send_announcement_email",
-            return_value=True,
-        ):
-            call_command("dispatch_announcements", verbosity=0)
 
         message = Message.objects.get()
         self.assertEqual(message.message_type, Message.Type.SHARED_RECRUITMENT)
@@ -6589,18 +6688,26 @@ class RecruitmentMessagingTests(APITestCase):
             message.conversation.status, Conversation.Status.ACTIVE
         )
 
-    # -- 4. message selected queues, and sends nothing ------------
+    # -- 4. message selected goes out on commit, once --------------
 
-    def test_message_selected_queues_rows_and_sends_nothing(self):
-        with patch("utils.emails.send_email_async") as async_email:
-            result = AnnouncementService.create_direct(
-                self.org_actor, self.trial,
-                [self.application.id], "Come at 7 instead of 8.",
-            )
+    def test_message_selected_reaches_the_player_without_the_command(self):
+        # The push is the player's notification of a direct message: it has no
+        # row of its own in the notifications list, like any chat message.
+        with patch(
+            "apps.messaging.tasks.push_message.run"
+        ) as push, patch("utils.emails.send_email_async") as async_email:
+            with self.captureOnCommitCallbacks(execute=True):
+                result = AnnouncementService.create_direct(
+                    self.org_actor, self.trial,
+                    [self.application.id], "Come at 7 instead of 8.",
+                )
+                # Not before the commit.
+                self.assertFalse(Message.objects.exists())
 
         self.assertEqual(result["queued"], 1)
         async_email.assert_not_called()
-        self.assertFalse(Message.objects.exists())
+        message = Message.objects.get()
+        push.assert_called_once_with(str(message.id))
 
         # A direct row: no announcement, the body on the row itself.
         delivery = AnnouncementDelivery.objects.get()
@@ -6608,14 +6715,21 @@ class RecruitmentMessagingTests(APITestCase):
         self.assertEqual(delivery.channel, "dm")
         self.assertEqual(delivery.direct_body, "Come at 7 instead of 8.")
         self.assertEqual(delivery.created_by_member_id, self.member.id)
-
-        call_command("dispatch_announcements", verbosity=0)
+        self.assertEqual(delivery.state, "sent")
 
         # TEXT, not a card: "come at 7 instead of 8" gains nothing from one.
-        message = Message.objects.get()
         self.assertEqual(message.message_type, Message.Type.TEXT)
         self.assertIsNone(message.shared_recruitment_id)
         self.assertEqual(message.content, "Come at 7 instead of 8.")
+        self.assertTrue(
+            ConversationParticipant.objects.filter(
+                conversation=message.conversation, user=self.player
+            ).exists()
+        )
+
+        # Beat's run behind it sends nothing twice.
+        call_command("dispatch_announcements", verbosity=0)
+        self.assertEqual(Message.objects.count(), 1)
 
     # -- 5. the reminder, once ------------------------------------
 

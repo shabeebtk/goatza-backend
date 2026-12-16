@@ -14,6 +14,8 @@ belongs to a private individual.
 
 from rest_framework import serializers
 
+from apps.posts.selectors.post_visibility_selectors import org_posts_count
+
 
 class PublicOrgSportSerializer(serializers.Serializer):
     """
@@ -112,8 +114,11 @@ class PublicOrganizationProfileSerializer(serializers.Serializer):
         return profile.following_count if profile else 0
 
     def get_posts_count(self, obj):
-        profile = self._profile(obj)
-        return profile.posts_count if profile else 0
+        # Counted live: OrganizationProfile.posts_count is not maintained. The
+        # bundle view has already counted this exact list for its first page
+        # of posts and passes the number in, so it costs no second COUNT.
+        count = self.context.get("posts_count")
+        return org_posts_count(obj, None) if count is None else count
 
     def get_sports(self, obj):
         return PublicOrgSportSerializer(obj.sports.all(), many=True).data

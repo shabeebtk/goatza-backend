@@ -141,8 +141,10 @@ class OrganizationProfileAdmin(admin.ModelAdmin):
         "organization",
         "level",
         "followers_count",
-        "posts_count",
     )
+
+    # Not maintained (see the model): shown, but never edited by hand.
+    readonly_fields = ("posts_count",)
 
     search_fields = ("organization__name",)
 

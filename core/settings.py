@@ -341,8 +341,8 @@ REST_FRAMEWORK = {
         # docstring for why the two rules differ.
         'apps.guardians.permissions.HasGuardianConsentIfMinor',
     ],
-    # DRF's own, plus one case: a plan refusal answers in the project's
-    # envelope (core/exception_handler.py).
+    # DRF's own, plus two cases that answer in the project's envelope: a plan
+    # refusal and a rate limit (core/exception_handler.py).
     'EXCEPTION_HANDLER': 'core.exception_handler.exception_handler',
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.AnonRateThrottle',
@@ -364,14 +364,35 @@ REST_FRAMEWORK = {
     # None locally (no proxy, REMOTE_ADDR is already the real client), and
     # env-overridable because the count is a property of the deployment, not of
     # the code: putting Cloudflare in front of Render makes it 2, and a wrong
-    # value fails OPEN into the spoofable case rather than loudly.
+    # value fails OPEN into the spoofable case rather than loudly. Too LOW a
+    # value pools everybody under the proxy's own address instead. See "Rate
+    # limits" in CLAUDE.md, including the check on the Vercel /api rewrite.
     'NUM_PROXIES': int(os.getenv('DRF_NUM_PROXIES')) if os.getenv('DRF_NUM_PROXIES') else (1 if IS_PROD else None),
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '20/min',    # Unauthenticated users
-        'user': '100/min',   # Authenticated users
-        'signup': '5/min',
-        'login': '10/min',
-        'otp': '5/min',
+        # Per-IP rates are sized for a CROWD: a trial venue's Wi-Fi or a mobile
+        # carrier's NAT puts many real people behind one address. What protects
+        # one account is its per-email twin (accounts/throttles.py).
+        #
+        # Logged-out requests with no throttle of their own, per IP.
+        'anon': '120/min',
+        # Logged-in requests with no throttle of their own, per user.
+        'user': '100/min',
+        # Session refresh, per token: no shared IP may log a crowd out.
+        'token_refresh': '30/min',
+        # The same call with no token, per IP: every logged-out page load is one.
+        'token_refresh_anon': '120/min',
+        # Sign-up, per IP: a queue of players joining at one ground.
+        'signup': '30/min',
+        # Sign-up, per email: one inbox can't be signed up over and over.
+        'signup_email': '5/hour',
+        # Login, per IP: the same crowd, coming back.
+        'login': '30/min',
+        # Login, per email: keeps guessing one account's password slow.
+        'login_email': '10/15min',
+        # Spending an emailed code (sign-up, password reset), per IP.
+        'otp': '30/min',
+        # The same, per email: ten tries in a 6-digit code's ten-minute life.
+        'otp_email': '10/10min',
         # Re-sending the signup verification code
         # (accounts.throttles.ResendOTPThrottle). Its OWN scope rather than
         # sharing 'otp' above: that budget is for guessing a code, this one for
@@ -391,7 +412,7 @@ REST_FRAMEWORK = {
         # Changing the login email, shared by BOTH /user/email/change/
         # endpoints (see accounts.throttles.EmailChangeThrottle). Per USER.
         # Tight on two counts: initiate mails a code to an address the CALLER
-        # typed, and confirm is a guess at a 4-digit code.
+        # typed, and confirm is a guess at a 6-digit code (OTP_LENGTH).
         'email_change': '5/hour',
         # Changing the phone number (accounts.throttles.PhoneChangeThrottle).
         # Per USER, and looser — no mail leaves and no secret is guarded, but
@@ -856,21 +877,39 @@ FIREBASE_CLIENT_ID = os.getenv("FIREBASE_CLIENT_ID")
 # receive and break the websockets this layer exists to serve. The publish side
 # gets its bound from the connect timeout; the consumer side must not be
 # bounded here at all.
-CHANNEL_LAYERS = {
-    "default": {
-        "BACKEND": "channels_redis.core.RedisChannelLayer",
-        "CONFIG": {
-            "hosts": [
-                {
-                    "address": os.getenv("REDIS_URL"),
-                    "socket_connect_timeout": int(
-                        os.getenv("CHANNEL_LAYER_CONNECT_TIMEOUT") or 2
-                    ),
-                }
-            ],
+#
+# WITH NO REDIS_URL, chat cannot work in production — and it used to fail
+# SILENTLY: every websocket connect raised "Redis URL must specify one of the
+# following schemes" and the client sat on "Reconnecting…" forever. So:
+#   * DEBUG and no REDIS_URL → InMemoryChannelLayer. One process only, which
+#     is exactly what `runserver` / a local daphne is, so local chat works.
+#   * not DEBUG and no REDIS_URL → the Redis config stays (an in-memory layer
+#     across several Render instances would deliver to half the sockets and
+#     look like it works), and CHANNEL_LAYER_REDIS_MISSING makes
+#     MessagingConfig.ready() log ONE CRITICAL line at startup. /healthz
+#     reports it as "channels": "missing".
+CHANNEL_LAYER_REDIS_MISSING = not os.getenv("REDIS_URL") and not DEBUG
+
+if not os.getenv("REDIS_URL") and DEBUG:
+    CHANNEL_LAYERS = {
+        "default": {"BACKEND": "channels.layers.InMemoryChannelLayer"},
+    }
+else:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels_redis.core.RedisChannelLayer",
+            "CONFIG": {
+                "hosts": [
+                    {
+                        "address": os.getenv("REDIS_URL"),
+                        "socket_connect_timeout": int(
+                            os.getenv("CHANNEL_LAYER_CONNECT_TIMEOUT") or 2
+                        ),
+                    }
+                ],
+            },
         },
-    },
-}
+    }
 
 
 # ------ CACHE (auth refresh grace window + general) ------/
@@ -920,6 +959,22 @@ CACHE_FAILURE_COOLDOWN = int(os.getenv("CACHE_FAILURE_COOLDOWN") or 30)
 # in Redis with nothing draining them. utils/background_jobs.py is the one
 # dispatch path and CLAUDE.md ("Background jobs") holds the conventions.
 CELERY_ENABLED = os.getenv("CELERY_ENABLED", "False") == "True"
+
+# Where a job runs when it runs "inline" (Celery off, broker down, worker
+# stale): on a small per-process thread pool (True) or on the request thread
+# (False). Production has no worker, and on the request thread Resend's retry
+# loop sat inside the response — ~10s to apply to a trial on a bad day. The
+# pool size is BACKGROUND_INLINE_THREADS (default 4), read by
+# utils/background_jobs.py when the pool is first built.
+#
+# FORCED OFF UNDER `manage.py test`: hundreds of tests assert on the email or
+# push a request caused, right after the request, and a job on another thread
+# would make each of them a race. Off = exactly the old synchronous behaviour.
+_RUNNING_TESTS = len(sys.argv) > 1 and sys.argv[1] == "test"
+BACKGROUND_INLINE_ASYNC = (
+    os.getenv("BACKGROUND_INLINE_ASYNC", "True") == "True"
+    and not _RUNNING_TESTS
+)
 
 # Separate from REDIS_URL on purpose: the cache/channel-layer database is one
 # a test run can FLUSHDB (cache.clear()), and queued jobs must not live there.
@@ -1012,7 +1067,9 @@ TRIAL_DIGEST_HOUR = 18
 TRIAL_DIGEST_MINUTE = 30
 
 CELERY_BEAT_SCHEDULE = {
-    # Drain the announcement outbox. Every 5 minutes, expiring just under
+    # Drain the announcement outbox. THE SAFETY NET: each send already kicks
+    # one drain as it commits (AnnouncementService), so this is for what that
+    # run missed or had no room for. Every 5 minutes, expiring just under
     # that: a drain that waited out its slot is replaced by the next one,
     # which picks up the same PENDING rows anyway.
     "recruitments.dispatch_announcements": {

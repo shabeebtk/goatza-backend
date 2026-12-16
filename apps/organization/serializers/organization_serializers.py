@@ -5,6 +5,7 @@ from apps.organization.models import (
     OrganizationMember
 )
 from apps.organization.permissions import member_permissions
+from apps.posts.selectors.post_visibility_selectors import org_posts_count
 from utils.validations import validate_username_format
 
 class OrganizationLocationInputSerializer(serializers.Serializer):
@@ -326,8 +327,10 @@ class OrganizationFullSerializer(MyMembershipSerializer, serializers.ModelSerial
         return profile.following_count if profile else 0
 
     def get_posts_count(self, obj):
-        profile = self._profile(obj)
-        return profile.posts_count if profile else 0
+        # Counted live: OrganizationProfile.posts_count is not maintained.
+        # Both callers serialize ONE org; a list would need an annotation.
+        actor = getattr(self.context.get("request"), "actor", None)
+        return org_posts_count(obj, actor)
 
     def get_is_public_profile(self, obj):
         """

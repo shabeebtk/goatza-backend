@@ -12,6 +12,10 @@ BEAT DRIVES THESE THREE (CELERY_BEAT_SCHEDULE in core/settings.py):
     recruitments.send_trial_reminders     hourly, at minute 0 IST
     recruitments.send_trial_digests       daily, 18:30 IST
 
+``dispatch_announcements`` is ALSO enqueued the moment an announcement or a
+direct message is written (``AnnouncementService``), which is how those go out
+in seconds. Its beat entry is the safety net for whatever that run missed.
+
 They used to be Render Cron lines running the commands directly. THE COMMANDS
 REMAIN, unchanged and still the way to run either job by hand — with
 ``--dry-run``, with a ``--limit``, or to catch up after an outage:
@@ -40,7 +44,9 @@ logger = logging.getLogger(__name__)
 @shared_task(name="recruitments.dispatch_announcements")
 def dispatch_announcements(limit=None):
     """
-    Send the announcement deliveries that are still pending.
+    Send the announcement deliveries that are still pending. Queued once after
+    every announcement or direct message commits, and by beat every 5 minutes
+    for anything left over.
 
     Explicit ``name=`` rather than the path-derived default: the move into
     ``apps/`` already changed every import path once, and a task sitting in a

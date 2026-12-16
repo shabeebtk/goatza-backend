@@ -336,6 +336,36 @@ class ApplicationService:
                     f"application_id={application.id} | {exc}"
                 )
 
+            # THE APPLICANT'S RECEIPT, in-app. Until this the player's only
+            # confirmation was an email, which can fail or land in spam. Own
+            # try/except: it must never cost the org its alert, or the
+            # application anything.
+            #   * No push — they have just pressed Apply.
+            #   * Not on an auto-confirm: _notify_auto_confirmed below already
+            #     tells them they're confirmed, and two rows for one tap is
+            #     noise.
+            #   * Deduped per applicant + recruitment, like the org's row
+            #     above, so a withdraw-and-reapply doesn't repeat it.
+            if not auto_confirm:
+                try:
+                    NotificationService.recruitment_application_status(
+                        actor_org=recruitment.organization,
+                        recipient_user=applicant,
+                        recruitment=recruitment,
+                        to_status=landing_status,
+                        application_id=application.id,
+                        push=False,
+                        dedup_key=(
+                            f"application_sent:{applicant.id}:{recruitment.id}"
+                        ),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "ApplicationService.apply | applicant receipt "
+                        f"notification failed | "
+                        f"application_id={application.id} | {exc}"
+                    )
+
             # Email is ADDITIONAL to the in-app/FCM notification above, never a
             # replacement, and is guarded separately so a mail problem cannot
             # cost the org the notification it already earned.

@@ -20,6 +20,9 @@ RECRUITMENT_APPLICATION_PUSH_WINDOW = timedelta(minutes=10)
 # and `rejected` are no longer settable but stay for historical rows.
 # Shared with grouping_service so in-app + push text can't drift.
 RECRUITMENT_STATUS_COPY = {
+    # The applicant's own receipt, written when they apply (in-app only, no
+    # push: they have just pressed the button). See ApplicationService.apply.
+    "applied":         {"verb": "received your application", "body": "was sent"},
     "invited":         {"verb": "invited you to the trial",    "body": "has an invitation for you"},
     "trial_confirmed": {"verb": "confirmed you for the trial", "body": "— you're confirmed for the trial"},
     "not_shortlisted": {"verb": "reviewed your application",   "body": "wasn't called for this trial"},
@@ -1130,7 +1133,8 @@ class NotificationService:
     # ──────────────────────────────────────────
     @staticmethod
     def recruitment_application_status(
-        actor_org, recipient_user, recruitment, to_status, application_id
+        actor_org, recipient_user, recruitment, to_status, application_id,
+        push=True, dedup_key="",
     ):
         """
         Notify the applicant that the org changed their application status.
@@ -1138,7 +1142,18 @@ class NotificationService:
         One notification per change (no dedup) — flip a status twice and the
         player gets two rows. group_key is left empty so grouping renders each
         as its own entry (ungrouped).
+
+        ``push=False`` writes the in-app row only, the same switch
+        ``recruitment_announcement`` has. ``dedup_key`` makes the call
+        idempotent: a row already carrying it means nothing is written. Both
+        exist for the applicant's "application sent" receipt (to_status
+        "applied"), which must not buzz the phone of someone who just pressed
+        Apply, and must not repeat on a re-apply.
         """
+        if dedup_key and Notification.objects.filter(dedup_key=dedup_key).exists():
+            return None
+
+        extra = {"dedup_key": dedup_key} if dedup_key else {}
         notification = Notification.objects.create(
             type=Notification.Type.RECRUITMENT_APPLICATION_STATUS,
             recruitment=recruitment,
@@ -1148,10 +1163,13 @@ class NotificationService:
                 "recruitment_title": recruitment.title,
                 "to_status": to_status,
             },
+            **extra,
             **NotificationService._actor_kwargs(actor_org=actor_org),
             **NotificationService._recipient_kwargs(recipient_user=recipient_user),
         )
-        _dispatch(notification)
+        if push:
+            _dispatch(notification)
+        return notification
 
     # ──────────────────────────────────────────
     # RECRUITMENT ANNOUNCEMENT (org → the people on a posting)

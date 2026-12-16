@@ -58,7 +58,7 @@ class SignupAgeGateTests(TestCase):
     """POST /user/signup — the email form's half of the gate."""
 
     def setUp(self):
-        # SignupThrottle is 5/min counted in the shared cache, so this class
+        # SignupThrottle is per IP and counted in the shared cache, so this class
         # inherits whatever budget the tests before it spent. Without the clear
         # a rejection test can pass for the wrong reason (429, not 400).
         cache.clear()
