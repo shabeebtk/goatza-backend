@@ -18,7 +18,7 @@ class SignupRoleTests(TestCase):
     """Role must be captured (and validated) at email/OTP signup time."""
 
     def setUp(self):
-        # SignupThrottle is 5/min and DRF counts in the shared cache, so this
+        # SignupThrottle is per IP and DRF counts in the shared cache, so this
         # class inherits whatever budget the tests before it spent — including
         # the signup consent tests in legal/. Without the clear, the four-role
         # loop below 429s depending only on test ORDER.

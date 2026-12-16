@@ -2,7 +2,6 @@ import random
 import string
 import time
 import logging
-import jwt as pyjwt
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
@@ -48,12 +47,15 @@ from utils.transactional_emails import (
     send_password_changed_email,
 )
 from apps.accounts.throttles import (
-    SignupThrottle, LoginThrottle, OTPThrottle, ResendOTPThrottle,
-    ForgotPasswordThrottle, ChangePasswordThrottle
+    SignupThrottle, SignupEmailThrottle, LoginThrottle, LoginEmailThrottle,
+    OTPThrottle, OTPEmailThrottle, ResendOTPThrottle, ForgotPasswordThrottle,
+    ChangePasswordThrottle, TokenRefreshThrottle, TokenRefreshAnonThrottle,
 )
 from utils.cache import cache_get, cache_set
 from utils.cache_keys import CacheKeys
-from utils.cookies import set_refresh_key_cookie, delete_refresh_key_cookie
+from utils.cookies import (
+    delete_refresh_key_cookie, set_refresh_key_cookie, unverified_refresh_jti,
+)
 from utils.request_meta import client_ip, client_user_agent
 from apps.guardians.permissions import HasGuardianConsentIfMinor
 from apps.legal.permissions import HasAcceptedCurrentTerms
@@ -83,7 +85,7 @@ GRACE_CACHE_KEY = "auth:refresh-grace:{jti}"
 # Views here 
 class UserSignupAPIView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [SignupThrottle]
+    throttle_classes = [SignupThrottle, SignupEmailThrottle]
 
     def post(self, request):
         email = request.data.get("email")
@@ -242,7 +244,7 @@ class UserSignupAPIView(APIView):
 
 class VerifySignupOTPAPIView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [OTPThrottle]
+    throttle_classes = [OTPThrottle, OTPEmailThrottle]
 
     def post(self, request):
         email = request.data.get("email")
@@ -365,7 +367,7 @@ class ResendSignupOTPAPIView(APIView):
             return response_data(
                 False,
                 "Please wait before requesting another OTP",
-                {"retry_after": remaining},
+                {"code": "rate_limited", "retry_after": remaining},
                 status_code=429,
             )
 
@@ -423,7 +425,7 @@ class ResendSignupOTPAPIView(APIView):
 
 class UserLoginAPIView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [LoginThrottle]
+    throttle_classes = [LoginThrottle, LoginEmailThrottle]
 
     def post(self, request):
         email = request.data.get("email")
@@ -567,6 +569,10 @@ class ForgotPasswordAPIView(APIView):
 
 class ResetPasswordAPIView(APIView):
     permission_classes = [AllowAny]
+    # The same limits as VerifySignupOTPAPIView, because this spends the same
+    # emailed code. Without them the only limit on guessing it here would be
+    # the shared 'anon' budget, which is sized for a crowd on one IP.
+    throttle_classes = [OTPThrottle, OTPEmailThrottle]
 
     def post(self, request):
         email = request.data.get("email")
@@ -718,8 +724,12 @@ class TokenRefreshAPIView(APIView):
     Error contract (frontend depends on it):
       401 {"code": "refresh_missing"} - no cookie
       401 {"code": "refresh_invalid"} - definitively dead session
+      429 {"code": "rate_limited"}    - says nothing about the session
     """
     permission_classes = [AllowAny]
+    # Its own pair, so neither counts against 'anon': per token when there is
+    # one, per IP when there is not. Exactly one of the two applies.
+    throttle_classes = [TokenRefreshThrottle, TokenRefreshAnonThrottle]
 
     def post(self, request):
         raw = request.COOKIES.get("refresh_token")
@@ -780,7 +790,9 @@ class TokenRefreshAPIView(APIView):
         return response
 
     def _grace_replay(self, raw):
-        jti = self._unverified_jti(raw)
+        # Signature already failed/blacklisted upstream; the jti only looks up
+        # the grace entry.
+        jti = unverified_refresh_jti(raw)
         if not jti:
             return None
         cached = cache.get(GRACE_CACHE_KEY.format(jti=jti))
@@ -794,15 +806,6 @@ class TokenRefreshAPIView(APIView):
         )
         set_refresh_key_cookie(response, cached["refresh"])  # re-send same new cookie
         return response
-
-    @staticmethod
-    def _unverified_jti(raw):
-        # Signature already failed/blacklisted upstream; we only need jti to
-        # look up the grace entry. Never trust any other claim from this.
-        try:
-            return pyjwt.decode(raw, options={"verify_signature": False}).get("jti")
-        except Exception:
-            return None
 
 
 class UserLogoutAPIView(APIView):

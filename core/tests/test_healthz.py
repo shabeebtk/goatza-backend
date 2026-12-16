@@ -4,7 +4,7 @@ GET /healthz — the Render liveness probe.
 The load-bearing test in this file is
 ``test_the_probe_is_not_throttled_by_the_anon_budget``: everything else can be
 re-derived from the view, but the whole reason /healthz is a plain Django view
-instead of a ``PublicAPIView`` is that DRF's 20/min anon throttle would start
+instead of a ``PublicAPIView`` is that DRF's anon throttle could start
 answering 429 to a probe polling on a 10s interval — and Render reads a 429 as
 "unhealthy" and recycles the instance. A test that only asserts one 200 would
 pass just as happily against a throttled endpoint.
@@ -24,6 +24,7 @@ because without it this process can serve nothing.
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -92,10 +93,15 @@ class HealthzTests(TestCase):
         self.assertEqual(res.status_code, 200)
 
     def test_the_probe_is_not_throttled_by_the_anon_budget(self):
-        # DRF's 'anon' scope is 20/min. Render polls far above that rate, so
-        # request 21 must still be a 200 — which it is only because this view
-        # never enters DRF at all.
-        statuses = {self.client.get(HEALTH_URL).status_code for _ in range(25)}
+        # One request past DRF's 'anon' budget must still be a 200 — which it
+        # is only because this view never enters DRF at all. Read from settings,
+        # so raising the rate can't leave this test passing without testing it.
+        rate = settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["anon"]
+        over_budget = int(rate.split("/")[0]) + 1
+
+        statuses = {
+            self.client.get(HEALTH_URL).status_code for _ in range(over_budget)
+        }
 
         self.assertEqual(statuses, {200})
 

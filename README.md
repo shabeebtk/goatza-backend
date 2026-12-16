@@ -26,6 +26,12 @@ Most variables are described where they are read, in `core/settings.py`. The
 payment ones are listed here because getting them wrong takes money without
 giving a plan.
 
+### Behind a proxy
+
+| Var | Default | What |
+|---|---|---|
+| `DRF_NUM_PROXIES` | `1` in production, unset locally | How many proxies add to `X-Forwarded-For` before a request reaches the app. If Cloudflare (or any other proxy) is ever put in front of Render, set it to `2`: otherwise every user is counted as the proxy's IP and all per-IP rate limits collapse into one bucket. The Vercel `/api` rewrite may already count as one; see "Rate limits" in `CLAUDE.md` for how to check. |
+
 ### Background jobs without a worker
 
 With `CELERY_ENABLED` off (production today) a job "runs inline" — emails,

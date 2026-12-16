@@ -8,8 +8,8 @@ wrong for a probe Render polls every few seconds, forever:
   * JWTAuthentication — the probe has no token and never will.
   * ``HasAcceptedCurrentTerms`` (the default permission pair, see
     REST_FRAMEWORK in core.settings) — a health check has not accepted terms.
-  * AnonRateThrottle at 20/min — a probe on a 10s interval is 6/min from ONE
-    address, and every other anonymous caller behind the same proxy hop would
+  * AnonRateThrottle ('anon' in core.settings) — a probe is steady traffic from
+    ONE address, and every other anonymous caller behind the same proxy hop would
     be sharing that bucket with it. A throttled health check reads as a dead
     service and gets the instance recycled.
 

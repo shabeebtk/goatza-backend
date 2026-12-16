@@ -341,8 +341,8 @@ REST_FRAMEWORK = {
         # docstring for why the two rules differ.
         'apps.guardians.permissions.HasGuardianConsentIfMinor',
     ],
-    # DRF's own, plus one case: a plan refusal answers in the project's
-    # envelope (core/exception_handler.py).
+    # DRF's own, plus two cases that answer in the project's envelope: a plan
+    # refusal and a rate limit (core/exception_handler.py).
     'EXCEPTION_HANDLER': 'core.exception_handler.exception_handler',
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.AnonRateThrottle',
@@ -364,14 +364,35 @@ REST_FRAMEWORK = {
     # None locally (no proxy, REMOTE_ADDR is already the real client), and
     # env-overridable because the count is a property of the deployment, not of
     # the code: putting Cloudflare in front of Render makes it 2, and a wrong
-    # value fails OPEN into the spoofable case rather than loudly.
+    # value fails OPEN into the spoofable case rather than loudly. Too LOW a
+    # value pools everybody under the proxy's own address instead. See "Rate
+    # limits" in CLAUDE.md, including the check on the Vercel /api rewrite.
     'NUM_PROXIES': int(os.getenv('DRF_NUM_PROXIES')) if os.getenv('DRF_NUM_PROXIES') else (1 if IS_PROD else None),
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '20/min',    # Unauthenticated users
-        'user': '100/min',   # Authenticated users
-        'signup': '5/min',
-        'login': '10/min',
-        'otp': '5/min',
+        # Per-IP rates are sized for a CROWD: a trial venue's Wi-Fi or a mobile
+        # carrier's NAT puts many real people behind one address. What protects
+        # one account is its per-email twin (accounts/throttles.py).
+        #
+        # Logged-out requests with no throttle of their own, per IP.
+        'anon': '120/min',
+        # Logged-in requests with no throttle of their own, per user.
+        'user': '100/min',
+        # Session refresh, per token: no shared IP may log a crowd out.
+        'token_refresh': '30/min',
+        # The same call with no token, per IP: every logged-out page load is one.
+        'token_refresh_anon': '120/min',
+        # Sign-up, per IP: a queue of players joining at one ground.
+        'signup': '30/min',
+        # Sign-up, per email: one inbox can't be signed up over and over.
+        'signup_email': '5/hour',
+        # Login, per IP: the same crowd, coming back.
+        'login': '30/min',
+        # Login, per email: keeps guessing one account's password slow.
+        'login_email': '10/15min',
+        # Spending an emailed code (sign-up, password reset), per IP.
+        'otp': '30/min',
+        # The same, per email: ten tries in a 6-digit code's ten-minute life.
+        'otp_email': '10/10min',
         # Re-sending the signup verification code
         # (accounts.throttles.ResendOTPThrottle). Its OWN scope rather than
         # sharing 'otp' above: that budget is for guessing a code, this one for
