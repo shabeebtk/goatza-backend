@@ -541,13 +541,20 @@ class InlineThreadPoolTests(TestCase):
         self.assertEqual(POOL_RAN, [("d", threading.current_thread().name)])
 
     def test_a_raising_job_is_logged_and_the_pool_survives(self):
+        import time
+
         with self.assertLogs("utils.background_jobs", level="ERROR") as logs:
             background_jobs._dispatch(pooled_explode)
-            # The next job proves the pool is still there; waiting for it
-            # also means the failing one (queued first) has finished.
+            # The next job proves the pool is still there.
             background_jobs._dispatch(pooled, args=("after",))
             self._wait()
-            background_jobs._get_executor().submit(lambda: None).result(timeout=5)
+            # The pool has several threads, so "after" finishing says nothing
+            # about the failing job, which may still be running on another
+            # one. Wait for its log line itself: a loaded machine (the full
+            # suite beside a frontend build) closed the capture before it.
+            deadline = time.monotonic() + 5
+            while not logs.output and time.monotonic() < deadline:
+                time.sleep(0.01)
 
         self.assertTrue(
             any("background thread" in line for line in logs.output), logs.output

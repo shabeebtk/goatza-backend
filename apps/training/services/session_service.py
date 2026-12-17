@@ -296,6 +296,19 @@ def _session_exercise_ids(session):
     return set(SessionExercise.objects.filter(session=session).values_list("exercise_id", flat=True))
 
 
+def _check_span(started_at, ended_at, field):
+    """
+    The session's end is not in the future (the start's grace, for clock
+    drift) and the session is at most MAX_DURATION long. Without these a live
+    session left running overnight, or an end typed a day ahead, was stored
+    as it came.
+    """
+    if ended_at > timezone.now() + FUTURE_GRACE:
+        raise invalid("The end can't be in the future.", field)
+    if (ended_at - started_at).total_seconds() > MAX_DURATION:
+        raise invalid("A session can be at most 12 hours long.", field)
+
+
 class SessionService:
 
     @staticmethod
@@ -333,6 +346,7 @@ class SessionService:
             raise invalid("The start can't be in the future.", "started_at")
         if ended_at < started_at:
             raise invalid("The end can't be before the start.", "ended_at")
+        _check_span(started_at, ended_at, "ended_at")
         duration = clean_int(body.get("duration_seconds"), "duration_seconds", 0, MAX_DURATION, "Duration")
         if duration > (ended_at - started_at).total_seconds() + 60:
             raise invalid("The duration is longer than the session.", "duration_seconds")
@@ -416,6 +430,12 @@ class SessionService:
                 )
             if "started_at" in body or "duration_seconds" in body:
                 session.ended_at = session.started_at + datetime.timedelta(seconds=session.duration_seconds)
+                # Only when a time was sent: a name or notes edit never refuses
+                # an old session. The refusal lands on the box that moved the end.
+                _check_span(
+                    session.started_at, session.ended_at,
+                    "duration_seconds" if "duration_seconds" in body else "started_at",
+                )
 
             before = _session_exercise_ids(session)
             cleaned = None

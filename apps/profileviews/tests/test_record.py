@@ -115,10 +115,12 @@ class RecordTests(ProfileViewTestBase):
         )
         self.assert_recorded(response, False)
 
-    def test_private_browsing_is_stored_on_the_row(self):
+    def test_private_browsing_left_on_no_longer_hides_a_new_view(self):
+        # "Browse privately" was removed on 16 Dec 2026: someone who switched
+        # it on earlier still has the stored True, and is named from now on.
         ProfileViewSettings.objects.create(user=self.coach, private_browsing=True)
-        self.record(self.coach, self.p1.username)
-        self.assertTrue(ProfileView.objects.get(viewer_user=self.coach).is_private)
+        self.assert_recorded(self.record(self.coach, self.p1.username))
+        self.assertFalse(ProfileView.objects.get(viewer_user=self.coach).is_private)
 
     def test_an_inactive_profile_is_not_recorded(self):
         type(self.p1).objects.filter(pk=self.p1.pk).update(is_active=False)

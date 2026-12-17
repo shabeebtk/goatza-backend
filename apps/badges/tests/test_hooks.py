@@ -1,6 +1,8 @@
 import datetime
 from unittest.mock import patch
 
+from django.utils import timezone
+
 from apps.badges.models import UserBadge
 from apps.badges.services import badge_service
 from apps.badges.tests.base import BadgesTestBase
@@ -32,7 +34,12 @@ class SessionHookTests(BadgesTestBase):
         self.assertEqual(UserBadge.objects.filter(user=self.player).count(), 1)
 
     def test_a_patch_can_earn_hours_in(self):
-        saved = self.logged(self.squat_sets(), minutes=9 * 60 + 30)  # 9.5 h: 9 whole hours
+        # Started 11 h ago: lengthening it to 10 h must still end in the past,
+        # or the edit is refused ("The end can't be in the future.").
+        started = timezone.now() - datetime.timedelta(hours=11)
+        saved = self.logged(
+            self.squat_sets(), minutes=9 * 60 + 30, started_at=started
+        )  # 9.5 h: 9 whole hours
         self.assertNotIn("hours", [badge["key"] for badge in saved["new_badges"]])
         response = self.client.patch(
             session_url(saved["session"]["id"]), {"duration_seconds": 10 * 3600}, format="json"

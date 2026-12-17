@@ -87,6 +87,56 @@ class SessionCreateTests(TrainingTestBase):
         self.assert_error(self.client.post(session_url(), body, format="json"),
                           400, "invalid", "duration_seconds")
 
+    # ---- the end and the span (_check_span) ----
+
+    def _timed_body(self, started, ended, duration_seconds):
+        body = self.session_body([(self.squats, [{"reps": 10}])])
+        body.update(started_at=started.isoformat(), ended_at=ended.isoformat(),
+                    duration_seconds=duration_seconds)
+        return body
+
+    def test_an_end_in_the_future_is_refused_on_ended_at(self):
+        # Started in the past (so the start's own check passes) but the end
+        # typed an hour ahead: before _check_span this was stored as it came.
+        now = timezone.now()
+        body = self._timed_body(now - datetime.timedelta(minutes=30),
+                                now + datetime.timedelta(minutes=30), 3600)
+        response = self.client.post(session_url(), body, format="json")
+        self.assert_error(response, 400, "invalid", "ended_at")
+        self.assertEqual(response.data["data"]["errors"]["ended_at"], "The end can't be in the future.")
+        self.assertFalse(TrainingSession.objects.exists())
+
+    def test_an_end_inside_the_grace_is_kept(self):
+        # Clock drift: a phone a couple of minutes ahead still saves.
+        now = timezone.now()
+        body = self._timed_body(now - datetime.timedelta(minutes=58),
+                                now + datetime.timedelta(minutes=2), 3600)
+        self.assertEqual(self.client.post(session_url(), body, format="json").status_code, 201)
+
+    def test_a_session_longer_than_twelve_hours_is_refused_on_ended_at(self):
+        now = timezone.now()
+        body = self._timed_body(now - datetime.timedelta(hours=13),
+                                now - datetime.timedelta(minutes=1), 3600)
+        response = self.client.post(session_url(), body, format="json")
+        self.assert_error(response, 400, "invalid", "ended_at")
+        self.assertEqual(response.data["data"]["errors"]["ended_at"],
+                         "A session can be at most 12 hours long.")
+        self.assertFalse(TrainingSession.objects.exists())
+
+        # Exactly twelve hours is allowed.
+        started = now - datetime.timedelta(hours=12, minutes=1)
+        body = self._timed_body(started, started + datetime.timedelta(hours=12), 43200)
+        response = self.client.post(session_url(), body, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+
+    def test_a_valid_one_hour_session_saves(self):
+        started = (timezone.now() - datetime.timedelta(minutes=65)).replace(microsecond=0)
+        data = self.logged([(self.squats, [{"reps": 10}])], started_at=started, minutes=60)
+        session = TrainingSession.objects.get(id=data["session"]["id"])
+        self.assertEqual(session.started_at, started)
+        self.assertEqual(session.ended_at, started + datetime.timedelta(hours=1))
+        self.assertEqual(session.duration_seconds, 3600)
+
     def test_per_side_drills_need_a_side(self):
         Exercise.objects.filter(pk=self.squats.pk).update(per_side=True)
         body = self.session_body([(self.squats, [{"reps": 10}])])
@@ -264,11 +314,51 @@ class SessionEditTests(TrainingTestBase):
         self.assertEqual(TrainingSession.objects.get(id=session_id).started_at, started)
 
     def test_the_duration_is_still_held_to_twelve_hours(self):
-        session_id, _ = self._logged_45()
-        self.assert_error(self.client.patch(session_url(session_id), {"duration_seconds": 43201},
-                                            format="json"), 400, "invalid", "duration_seconds")
-        self.assertEqual(self.client.patch(session_url(session_id), {"duration_seconds": 43200},
-                                           format="json").status_code, 200)
+        # Started 13 h ago, so a twelve-hour duration still ends in the past:
+        # from 3 h ago (_logged_45) it would now be refused as a future end.
+        started = (timezone.now() - datetime.timedelta(hours=13)).replace(microsecond=0)
+        session_id = self.logged([(self.squats, [{"reps": 10}])], started_at=started,
+                                 minutes=45, source="logged")["session"]["id"]
+        response = self.client.patch(session_url(session_id), {"duration_seconds": 43201}, format="json")
+        # clean_int caps the duration at 12 h before _check_span runs, so on an
+        # edit the span can never pass 12 h and its own message isn't reached.
+        self.assert_error(response, 400, "invalid", "duration_seconds")
+        self.assertEqual(response.data["data"]["errors"]["duration_seconds"],
+                         "Duration must be between 0 and 43200.")
+        response = self.client.patch(session_url(session_id), {"duration_seconds": 43200}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(TrainingSession.objects.get(id=session_id).ended_at,
+                         started + datetime.timedelta(hours=12))
+
+    def test_a_longer_duration_that_ends_in_the_future_is_refused(self):
+        session_id, started = self._logged_45()  # 3 h ago
+        response = self.client.patch(session_url(session_id), {"duration_seconds": 4 * 3600}, format="json")
+        self.assert_error(response, 400, "invalid", "duration_seconds")
+        self.assertEqual(response.data["data"]["errors"]["duration_seconds"],
+                         "The end can't be in the future.")
+        session = TrainingSession.objects.get(id=session_id)
+        self.assertEqual((session.duration_seconds, session.ended_at),
+                         (45 * 60, started + datetime.timedelta(minutes=45)))
+
+    def test_a_later_start_that_pushes_the_end_into_the_future_is_refused_on_started_at(self):
+        session_id, started = self._logged_45()
+        # Not in the future itself, but 45 minutes from it is.
+        later = timezone.now() - datetime.timedelta(minutes=10)
+        response = self.client.patch(session_url(session_id), {"started_at": later.isoformat()}, format="json")
+        self.assert_error(response, 400, "invalid", "started_at")
+        self.assertEqual(response.data["data"]["errors"]["started_at"], "The end can't be in the future.")
+        self.assertEqual(TrainingSession.objects.get(id=session_id).started_at, started)
+
+    def test_an_edit_that_keeps_a_one_hour_session_valid_saves(self):
+        session_id, started = self._logged_45()
+        earlier = started - datetime.timedelta(minutes=15)
+        response = self.client.patch(session_url(session_id),
+                                     {"started_at": earlier.isoformat(), "duration_seconds": 3600},
+                                     format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        session = TrainingSession.objects.get(id=session_id)
+        self.assertEqual((session.started_at, session.ended_at, session.duration_seconds),
+                         (earlier, earlier + datetime.timedelta(hours=1), 3600))
 
     def test_an_edit_without_a_time_leaves_the_end_alone(self):
         session_id, started = self._logged_45()

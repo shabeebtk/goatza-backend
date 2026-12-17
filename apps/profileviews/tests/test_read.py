@@ -261,7 +261,10 @@ class OrgActorAndSettingsTests(ProfileViewTestBase):
         )
         self.assertEqual(response.status_code, 200)
 
-    def test_the_settings_round_trip(self):
+    def test_the_settings_answer_false_and_a_patch_changes_nothing(self):
+        # Private browsing was removed on 16 Dec 2026: PATCH is kept for an
+        # old client build (it still validates, stores and echoes), but GET
+        # answers false whatever is stored, because new views are named.
         self.as_person(self.coach)
         self.assertEqual(
             self.client.get(SETTINGS_URL).data["data"], {"private_browsing": False}
@@ -269,12 +272,13 @@ class OrgActorAndSettingsTests(ProfileViewTestBase):
         response = self.client.patch(
             SETTINGS_URL, {"private_browsing": True}, format="json"
         )
+        self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["data"], {"private_browsing": True})
         self.assertTrue(
             ProfileViewSettings.objects.get(user=self.coach).private_browsing
         )
         self.assertEqual(
-            self.client.get(SETTINGS_URL).data["data"], {"private_browsing": True}
+            self.client.get(SETTINGS_URL).data["data"], {"private_browsing": False}
         )
 
         response = self.client.patch(

@@ -13,7 +13,7 @@ when either side has blocked the other, or when the acting organization is
 suspended or inactive.
 
 AT MOST FOUR QUERIES: the profile, the block check, the viewer's own row (a
-person: their profile, Location and settings in one join; an organization:
+person: their profile and Location in one join; an organization:
 its primary location) and the insert.
 
 THE DAY RULE is the unique constraint (profile, viewer_key, day):
@@ -116,7 +116,7 @@ def _record(actor, username):
 def _person_row(user_id):
     viewer = (
         User.objects
-        .select_related("profile__location", "profile_view_settings")
+        .select_related("profile__location")
         .filter(pk=user_id)
         .first()
     )
@@ -125,7 +125,6 @@ def _person_row(user_id):
 
     profile = getattr(viewer, "profile", None)
     location = getattr(profile, "location", None)
-    settings_row = getattr(viewer, "profile_view_settings", None)
 
     return ProfileView(
         viewer_user_id=viewer.pk,
@@ -139,7 +138,11 @@ def _person_row(user_id):
             ),
             country=getattr(location, "country", ""),
         ),
-        is_private=bool(settings_row and settings_row.private_browsing),
+        # "Browse privately" was removed on 16 Dec 2026: a new view is always
+        # named, whatever ProfileViewSettings.private_browsing still says, so
+        # nobody who switched it on earlier stays hidden for ever. Rows
+        # already recorded as private keep is_private and stay anonymised.
+        is_private=False,
         # is_minor reads the profile and the user's own country: both are
         # already loaded, so this costs nothing.
         viewer_is_minor=viewer.is_minor,
