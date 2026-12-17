@@ -16,7 +16,8 @@ view happened:
 
 SHOWN ANONYMISED (``_anonymised``) when any of these is true:
 
-  * the viewer was browsing privately (``is_private``);
+  * the viewer was browsing privately (``is_private``) — only rows recorded
+    before the option was removed on 16 Dec 2026; new rows are never private;
   * it is a person's view and the viewer was a minor then, or is one now;
   * it is a person's view and the profile's owner is a minor. An adult
     looking at a child's profile is never named to the child, and the child

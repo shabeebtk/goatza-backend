@@ -145,13 +145,20 @@ class ProfileViewListAPIView(ProfileViewBaseView):
 
 
 class ProfileViewSettingsAPIView(ProfileViewBaseView):
-    """GET / PATCH /profile-views/settings {private_browsing}."""
+    """GET / PATCH /profile-views/settings {private_browsing}.
+
+    The "Browse privately" option was removed on 16 Dec 2026: new views are
+    always named (record_service), GET answers false, and PATCH is kept only
+    so an old client build doesn't see an error. Nothing reads what it stores.
+    """
 
     def get(self, request):
         user = _person(request.actor)
         return response_data(success=True, data=get_settings(user))
 
     def patch(self, request):
+        # Unused since 16 Dec 2026 (the option was removed; see the class
+        # docstring). It still validates and stores, and changes nothing.
         user = _person(request.actor)
         data = request.data if hasattr(request.data, "get") else {}
         value = data.get("private_browsing")

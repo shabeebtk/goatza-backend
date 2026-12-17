@@ -1,6 +1,9 @@
 """ChallengeService: join, leave, evaluate (through the real views where a player would)."""
 
+import datetime
 from unittest.mock import patch
+
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.badges import counters
@@ -310,7 +313,10 @@ class SessionAnswerTests(ChallengesTestBase):
     def test_a_patch_can_complete_a_challenge(self):
         challenge = self.make_challenge(counter="training_hours", target=1)
         self.joined("kickoff")
-        saved = self.logged(self.squat_sets(), minutes=40)
+        # Started two hours ago: lengthening it to an hour must still end in
+        # the past, or the edit is refused ("The end can't be in the future.").
+        started = timezone.now() - datetime.timedelta(hours=2)
+        saved = self.logged(self.squat_sets(), minutes=40, started_at=started)
         self.assertEqual(saved["challenges"][0]["value"], 0)
         response = self.client.patch(
             session_url(saved["session"]["id"]), {"duration_seconds": 3600}, format="json"
