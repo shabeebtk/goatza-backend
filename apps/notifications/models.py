@@ -100,6 +100,11 @@ class Notification(BaseUUIDModel):
         # list is the record). One per (player, badge, tier): the dedup key.
         # Copy from `data` alone (badge_earned_copy).
         BADGE_EARNED = "badge_earned", "Badge Earned"
+        # Match diary (apps/matches). PLATFORM-voiced, to the PERSON: two
+        # hours after one of their fixtures kicked off, to add the result
+        # (matches.send_result_reminders). One per fixture, stamped on the
+        # entry. Copy from `data` alone (match_result_reminder_copy).
+        MATCH_RESULT_REMINDER = "match_result_reminder", "Match Result Reminder"
         # future:
         # TRIAL = "trial"
         

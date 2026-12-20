@@ -24,7 +24,16 @@ class SummaryTotalsTests(MatchDiaryTestCase):
         self._played(date=self.today - timedelta(days=1), result="win", minutes_played=45)
         self._played(date=self.today - timedelta(days=2), result="loss", minutes_played=90)
         self._played(date=self.today - timedelta(days=3), result="draw", minutes_played=None)
-        self._played(date=self.today - timedelta(days=4), result="na", minutes_played=30)
+        # Logged before scores existed, with no result chosen.
+        MatchEntry.objects.create(
+            user=self.player, sport=self.football, status=MatchEntry.Status.PLAYED,
+            date=self.today - timedelta(days=4), result="na", minutes_played=30,
+        )
+
+    def test_the_season_is_a_number_like_every_other_season(self):
+        # The app refuses the whole summary when it is text.
+        self.assertIs(type(self._summary().data["data"]["current_season"]), int)
+        self.assertEqual(self._summary().data["data"]["current_season"], self.today.year)
 
     def test_wins_losses_and_draws_are_counted_separately(self):
         data = self._summary().data["data"]

@@ -14,6 +14,7 @@ from apps.squads.tests.base import make_user
 SEED_ORDER = [
     "first_session", "sessions", "hours", "streak", "bests", "explorer", "program_finisher",
     "ball_master", "sharpshooter",
+    "matchday", "goal_getter", "playmaker", "hat_trick_hero", "the_wall", "star_player",
 ]
 
 
@@ -25,7 +26,8 @@ class MyBadgesTests(BadgesTestBase):
         data = self.me()
 
         self.assertTrue(data["show_on_profile"])
-        self.assertEqual(data["areas"], [{"key": "training", "label": "Training"}])
+        self.assertEqual(data["areas"], [{"key": "training", "label": "Training"},
+                                         {"key": "matches", "label": "Matches"}])
         self.assertEqual(data["earned"], 1)
         self.assertEqual(data["total"], len(SEED_ORDER))
 
@@ -79,6 +81,8 @@ class MyBadgesTests(BadgesTestBase):
         keys = [badge["key"] for badge in self.me()["badges"]]
         self.assertNotIn("ball_master", keys)
         self.assertNotIn("sharpshooter", keys)
+        self.assertNotIn("goal_getter", keys)
+        self.assertIn("matchday", keys)
         self.assertIn("sessions", keys)
 
     def test_one_query_per_distinct_counter(self):

@@ -58,6 +58,26 @@ BADGES = [
      "category_made", "shooting", FOOTBALL,
      {"bronze": 50, "silver": 250, "gold": 1000},
      ("shots on target", "shot on target")),
+    # The Match diary. Goals and what follows from them are football's; a
+    # match played and a player-of-the-match award are every sport's.
+    ("matchday", "Matchday", "Matches played", "mdi:soccer-field",
+     "matches_played", "", EVERY, {"bronze": 10, "silver": 50, "gold": 150},
+     ("matches", "match")),
+    ("goal_getter", "Goal getter", "Goals scored in matches", "mdi:soccer",
+     "match_goals", "", FOOTBALL, {"bronze": 5, "silver": 25, "gold": 75},
+     ("goals", "goal")),
+    ("playmaker", "Playmaker", "Assists in matches", "mdi:handshake",
+     "match_assists", "", FOOTBALL, {"bronze": 5, "silver": 25, "gold": 75},
+     ("assists", "assist")),
+    ("hat_trick_hero", "Hat-trick hero", "Matches with 3 or more goals",
+     "mdi:fire-circle", "hat_tricks", "", FOOTBALL,
+     {"bronze": 1, "silver": 3, "gold": 10}, ("hat-tricks", "hat-trick")),
+    ("the_wall", "The wall", "Clean sheets as a goalkeeper or defender",
+     "mdi:shield", "clean_sheets", "", FOOTBALL,
+     {"bronze": 5, "silver": 15, "gold": 40}, ("clean sheets", "clean sheet")),
+    ("star_player", "Star player", "Player of the match awards",
+     "mdi:star-circle", "player_of_match", "", EVERY,
+     {"bronze": 1, "silver": 5, "gold": 15}, ("awards", "award")),
 ]
 
 

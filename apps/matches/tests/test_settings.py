@@ -124,3 +124,38 @@ class DerivedFieldsAreReadOnlyTests(MatchDiaryTestCase):
 
         after = MatchDiarySettings.objects.get(user=self.player).last_logged_at
         self.assertEqual(before, after)
+
+
+class ShowcasePromptTests(MatchDiaryTestCase):
+    """The one-time offer to show the season on the profile."""
+
+    def prompted(self):
+        return self._get_settings().data["data"]["should_prompt_showcase"]
+
+    def test_it_waits_for_three_played_matches(self):
+        self._played()
+        self._played()
+        self._fixture()
+        self.assertFalse(self.prompted())
+
+        self._played()
+        self.assertTrue(self.prompted())
+
+    def test_not_now_is_for_good(self):
+        for _ in range(3):
+            self._played()
+
+        resp = self._patch_settings({"dismiss_showcase_prompt": True})
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertFalse(resp.data["data"]["should_prompt_showcase"])
+        self.assertFalse(resp.data["data"]["showcase_summary"])
+        self._played()
+        self.assertFalse(self.prompted())
+
+    def test_it_is_not_asked_while_the_season_is_shown(self):
+        for _ in range(3):
+            self._played()
+        self._patch_settings({"showcase_summary": True})
+
+        self.assertFalse(self.prompted())

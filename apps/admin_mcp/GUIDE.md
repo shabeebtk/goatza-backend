@@ -36,7 +36,7 @@ Tables are `<app>_<model>` (e.g. `recruitments_recruitment`). Key models:
 | notifications | Notification, UserFCMToken |
 | recruitments | Recruitment, TrialSession, RecruitmentAgeCategory, RecruitmentContact, RecruitmentPosition, RecruitmentMedia, RecruitmentApplication, RecruitmentAnnouncement, TrialAlert |
 | careers / achievements | CareerEntry / Achievement (owner writes, the credited org verifies) |
-| highlights / matches | Highlight / MatchEntry, MatchEntryStat |
+| highlights / matches | Highlight / MatchEntry, MatchEntryStat, MatchPhoto, MatchGoal |
 | squads | Squad, SquadMember, SquadStaff, SportSquadConfig |
 | orgpages / enquiries | PageSettings, Program, Coach, FeaturedPlayer, FacilityPhoto / Enquiry |
 | training / streaks | Exercise, ExerciseMedia, TrainingRoutine, RoutineItem, TrainingSession, PersonalBest, TrainingProgram, ProgramWeek, ProgramDay, ProgramEnrollment / ActivityStreak |

@@ -14,11 +14,17 @@ LOCKED (no person.match_stats): ``{locked: true, sport_id, season, matches}``
 — the count for the teaser and nothing else. Never a 403.
 
 AGGREGATED IN THE DATABASE, like ``summary_selectors``: nothing pulls every
-row into Python. At most EIGHT queries unlocked, whatever the number of
+row into Python. At most FIFTEEN queries unlocked, whatever the number of
 matches: the primary sport (only when no ``sport_id``), the totals (with the
 previous season's count folded in), the sport's active fields, the per-stat
 sums (previous season folded in), the best per field (ONE window query), the
-last ten ratings, by month, by match type.
+last ten ratings, by month, by match type, by format, by home / away, the
+opponents and their goals, the two seasons compared and their goals, the goals
+by method.
+
+SEASON COMPARE is always two calendar years side by side: the one asked for and
+the one before, or this year and last when every season was asked for.
+``last`` is null when nothing was played that year.
 
 PER 90: integer stats only, over the matches WITH minutes — the stat summed
 over those matches × 90 ÷ the minutes summed over those matches. Null when
@@ -33,10 +39,21 @@ name, so a stat where lower is better still reports its highest.
 
 from decimal import Decimal
 
-from django.db.models import Avg, Count, F, Q, Sum, Window
+from django.db.models import Avg, Count, F, Max, Q, Sum, Window
 from django.db.models.functions import Coalesce, RowNumber, TruncMonth
+from django.utils import timezone
 
-from apps.matches.models import MatchEntry, MatchEntryStat, SportMatchStatField
+from apps.matches.models import (
+    MatchEntry,
+    MatchEntryStat,
+    MatchGoal,
+    SportMatchStatField,
+)
+from apps.matches.rules import (
+    ASSISTS_STAT,
+    GOALS_STAT,
+    opponent_key_expression,
+)
 from apps.sports.models import UserSport
 
 TREND_LENGTH = 10
@@ -118,6 +135,173 @@ def _ratio(numerator, denominator, scale=1):
     if not denominator:
         return None
     return round(float(numerator) * scale / float(denominator), 2)
+
+
+def _record() -> dict:
+    """Played / W / D / L and the team's goals, for a grouped query."""
+    return {
+        "matches": Count("id"),
+        "wins": Count("id", filter=Q(result=MatchEntry.Result.WIN)),
+        "draws": Count("id", filter=Q(result=MatchEntry.Result.DRAW)),
+        "losses": Count("id", filter=Q(result=MatchEntry.Result.LOSS)),
+        "goals_for": Coalesce(Sum("team_score"), 0),
+        "goals_against": Coalesce(Sum("opponent_score"), 0),
+    }
+
+
+_RECORD_KEYS = (
+    "matches", "wins", "draws", "losses", "goals_for", "goals_against",
+)
+
+
+def _goal_sums() -> dict:
+    """The player's own goals and assists, for a grouped query over entries."""
+    return {
+        "my_goals": Sum(
+            "stats__value", filter=Q(stats__stat_field__name__iexact=GOALS_STAT)
+        ),
+        "my_assists": Sum(
+            "stats__value", filter=Q(stats__stat_field__name__iexact=ASSISTS_STAT)
+        ),
+    }
+
+
+def _grouped(entries, field, choices) -> list:
+    """One record per value of a choice field that occurs, in the model's order."""
+    rows = {
+        row[field]: row
+        for row in entries.order_by().values(field).annotate(**_record())
+    }
+    return [
+        {
+            field: value,
+            "label": str(label),
+            **{key: rows[value][key] for key in _RECORD_KEYS},
+        }
+        for value, label in choices
+        if value in rows
+    ]
+
+
+def _head_to_head(entries) -> list:
+    """
+    Every named opponent with at least one match, the most played first. Names
+    are grouped trimmed and case-insensitive. Two queries: the records, then
+    the player's goals (apart, because joining the stats would count a match
+    once per stat).
+    """
+    named = (
+        entries.order_by()
+        .annotate(_opponent=opponent_key_expression())
+        .exclude(_opponent="")
+    )
+    mine = {
+        row["_opponent"]: row
+        for row in named.values("_opponent").annotate(**_goal_sums())
+    }
+    rows = named.values("_opponent").annotate(
+        opponent_name=Max("opponent_name"), last_played=Max("date"), **_record()
+    )
+    found = [
+        {
+            "opponent_name": row["opponent_name"].strip(),
+            **{key: row[key] for key in _RECORD_KEYS},
+            "my_goals": int(mine[row["_opponent"]]["my_goals"] or 0),
+            "my_assists": int(mine[row["_opponent"]]["my_assists"] or 0),
+            "last_played": row["last_played"].isoformat(),
+        }
+        for row in rows
+        if row["_opponent"] in mine
+    ]
+    # Most played, then the most recent, then by name. Three stable sorts.
+    found.sort(key=lambda row: row["opponent_name"].lower())
+    found.sort(key=lambda row: row["last_played"], reverse=True)
+    found.sort(key=lambda row: row["matches"], reverse=True)
+    return found
+
+
+def _season_compare(user, sport_id, season) -> dict:
+    season = season if season is not None else timezone.localdate().year
+    years = [season, season - 1]
+    entries = played(user, sport_id, years).order_by()
+
+    timed = Q(minutes_played__isnull=False)
+    totals = {
+        row["date__year"]: row
+        for row in entries.values("date__year").annotate(
+            **_record(),
+            minutes=Coalesce(Sum("minutes_played"), 0),
+            average=Avg("self_rating"),
+        )
+    }
+
+    def own(name, extra=None):
+        wanted = Q(stats__stat_field__name__iexact=name)
+        return Sum("stats__value", filter=wanted & extra if extra else wanted)
+
+    stats = {
+        row["date__year"]: row
+        for row in entries.values("date__year").annotate(
+            goals=own(GOALS_STAT),
+            assists=own(ASSISTS_STAT),
+            goals_timed=own(GOALS_STAT, timed),
+            assists_timed=own(ASSISTS_STAT, timed),
+        )
+    }
+
+    def side(year):
+        row = totals.get(year)
+        if row is None:
+            return None
+        mine = stats.get(year, {})
+        average = row["average"]
+        return {
+            "season": year,
+            **{key: row[key] for key in _RECORD_KEYS},
+            "minutes": row["minutes"],
+            "goals": int(mine.get("goals") or 0),
+            "assists": int(mine.get("assists") or 0),
+            "goals_per_90": _ratio(mine.get("goals_timed") or 0, row["minutes"], 90),
+            "assists_per_90": _ratio(
+                mine.get("assists_timed") or 0, row["minutes"], 90
+            ),
+            "average_rating": (
+                round(float(average), 2) if average is not None else None
+            ),
+            "win_pct": round(row["wins"] * 100 / row["matches"]),
+        }
+
+    return {
+        "season": season,
+        "previous_season": season - 1,
+        "this": side(season),
+        "last": side(season - 1),
+    }
+
+
+def _goals_by_method(user, sport_id, season) -> list:
+    """The player's goals by how they were scored, the most common first."""
+    filters = {
+        f"match_entry__{key}": value
+        for key, value in _entry_filters(user, sport_id).items()
+    }
+    if season is not None:
+        filters["match_entry__date__year"] = season
+    labels = dict(MatchGoal.Method.choices)
+    return [
+        {
+            "method": row["method"],
+            "label": str(labels.get(row["method"], row["method"])),
+            "goals": row["goals"],
+        }
+        for row in (
+            MatchGoal.objects.filter(**filters)
+            .order_by()
+            .values("method")
+            .annotate(goals=Count("id"))
+            .order_by("-goals", "method")
+        )
+    ]
 
 
 def insights(user, sport_id, season):
@@ -269,6 +453,7 @@ def insights(user, sport_id, season):
         per_stat.append({
             "field_id": str(field.id),
             "name": field.name,
+            "name_singular": field.name_singular,
             "short_label": field.short_label,
             "unit": field.unit,
             "value_type": field.value_type,
@@ -349,5 +534,15 @@ def insights(user, sport_id, season):
             for match_type in _MATCH_TYPE_ORDER
             if match_type in by_type
         ],
+        "by_format": _grouped(
+            season_entries, "match_format", MatchEntry.MatchFormat.choices
+        ),
+        # Only matches that say where they were played.
+        "by_venue_type": _grouped(
+            season_entries, "venue_type", MatchEntry.VenueType.choices
+        ),
+        "head_to_head": _head_to_head(season_entries),
+        "season_compare": _season_compare(user, sport_id, season),
+        "goals_by_method": _goals_by_method(user, sport_id, season),
         "previous": previous,
     }

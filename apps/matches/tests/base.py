@@ -42,6 +42,14 @@ SETTINGS_URL = f"{BASE_URL}/settings"
 STAT_FIELDS_URL = f"{BASE_URL}/stat-fields"
 
 
+# A score for each result, for tests that are not about the score.
+SCORES = {
+    "win": {"team_score": 20, "opponent_score": 19},
+    "loss": {"team_score": 19, "opponent_score": 20},
+    "draw": {"team_score": 20, "opponent_score": 20},
+}
+
+
 def update_url(match_id):
     return f"{BASE_URL}/{match_id}/update"
 
@@ -177,7 +185,13 @@ class MatchDiaryTestCase(APITestCase):
         )
 
     def _played(self, actor=None, **overrides):
-        """A played match, straight through the service."""
+        """
+        A played match, straight through the service.
+
+        ``result`` picks the score a football match gets (the score decides the
+        result), unless the test names one. High on purpose: room for any goals
+        a test logs, and no accidental clean sheet.
+        """
         payload = {
             "sport": self.football.id,
             "date": self.today,
@@ -185,6 +199,11 @@ class MatchDiaryTestCase(APITestCase):
             "minutes_played": 90,
         }
         payload.update(overrides)
+        if (
+            str(payload["sport"]) == str(self.football.id)
+            and "team_score" not in payload
+        ):
+            payload.update(SCORES.get(payload["result"], {}))
         return MatchService.create_match(actor or self.actor, **payload)
 
     def _fixture(self, actor=None, **overrides):
@@ -223,6 +242,14 @@ class MatchDiaryTestCase(APITestCase):
             "date": str(self.today),
         }
         payload.update(body or {})
+        # A played football match needs a score. A body that is about the score
+        # (or leaves it out on purpose: ``"team_score": None``) sends its own.
+        if (
+            payload.get("status") != "scheduled"
+            and payload["sport"] == str(self.football.id)
+            and "team_score" not in payload
+        ):
+            payload.update(SCORES.get(payload.get("result"), SCORES["win"]))
         return self.client.post(CREATE_URL, payload, format="json", **headers)
 
     def _update(self, match_id, body, user=None, org=None):

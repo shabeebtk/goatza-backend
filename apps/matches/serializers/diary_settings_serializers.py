@@ -11,6 +11,7 @@ value is that the number was earned.
 from rest_framework import serializers
 
 from apps.matches.models import MatchDiarySettings
+from apps.matches.services.diary_settings_services import should_prompt_showcase
 from apps.streaks.services.streak_service import StreakService
 
 
@@ -21,22 +22,29 @@ class MatchDiarySettingsSerializer(serializers.ModelSerializer):
     # when nobody writes for a fortnight. The stored row is the fallback while
     # the player has no ActivityStreak yet. Same key, same shape (an int).
     current_streak_weeks = serializers.SerializerMethodField()
+    should_prompt_showcase = serializers.SerializerMethodField()
 
     class Meta:
         model = MatchDiarySettings
         fields = [
             "showcase_summary",
+            "showcase_prompt_dismissed_at",
+            "should_prompt_showcase",
             "current_streak_weeks",
             "longest_streak_weeks",
             "last_logged_at",
             "updated_at",
         ]
         read_only_fields = [
+            "showcase_prompt_dismissed_at",
             "current_streak_weeks",
             "longest_streak_weeks",
             "last_logged_at",
             "updated_at",
         ]
+
+    def get_should_prompt_showcase(self, obj) -> bool:
+        return should_prompt_showcase(obj)
 
     def get_current_streak_weeks(self, obj) -> int:
         current, _ = StreakService.effective_values(
@@ -56,6 +64,9 @@ class MatchDiarySettingsUpdateSerializer(serializers.Serializer):
     """
 
     showcase_summary = serializers.BooleanField(required=False)
+    # "Not now" on the diary's one-time card. Only ever true: there is no way
+    # to ask to be asked again.
+    dismiss_showcase_prompt = serializers.BooleanField(required=False)
 
     def validate(self, attrs):
         if not attrs:

@@ -128,12 +128,16 @@ class LockedTests(InsightsTestCase):
             },
         )
 
-    def test_plans_off_is_locked_too(self):
+    def test_every_season_is_counted_for_all(self):
+        self.go_live()
         data = self.data(season="all")
         self.assertTrue(data["locked"])
         self.assertEqual(data["season"], "all")
         self.assertEqual(data["matches"], 5)
         self.assertEqual(set(data), {"locked", "sport_id", "season", "matches"})
+
+    def test_plans_off_is_open(self):
+        self.assertFalse(self.data(season="all")["locked"])
 
 
 class UnlockedTests(InsightsTestCase):
@@ -334,17 +338,17 @@ class OwnerOnlyTests(InsightsTestCase):
 
 class QueryCeilingTests(InsightsTestCase):
 
-    def test_the_selector_is_at_most_eight_queries(self):
+    def test_the_selector_is_at_most_fifteen_queries(self):
         with CaptureQueriesContext(connection) as queries:
             insights(self.player, None, self.S)
-        self.assertLessEqual(len(queries), 8, [q["sql"] for q in queries])
+        self.assertLessEqual(len(queries), 15, [q["sql"] for q in queries])
 
     def test_the_endpoint_with_a_warm_cache(self):
         self.pro()
         self.data(season=self.S)  # warms the entitlement cache
         with CaptureQueriesContext(connection) as queries:
             self.data(season=self.S)
-        self.assertLessEqual(len(queries), 10, [q["sql"] for q in queries])
+        self.assertLessEqual(len(queries), 17, [q["sql"] for q in queries])
 
 
 class ShowcaseUnchangedTests(InsightsTestCase):
@@ -365,6 +369,9 @@ class ShowcaseUnchangedTests(InsightsTestCase):
                 "total_matches", "wins", "losses", "draws", "minutes_total",
                 "average_rating", "form", "stats", "username",
                 "current_streak_weeks", "longest_streak_weeks", "is_owner",
+                "clean_sheets", "hat_tricks", "captain_count",
+                "player_of_match_count", "goals_for", "goals_against",
+                "current_season",
             },
         )
         for key in ("per_stat", "by_month", "previous", "locked"):

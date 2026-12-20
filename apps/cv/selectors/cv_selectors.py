@@ -42,6 +42,9 @@ from apps.cv.models import PlayerCVSettings
 from apps.cv.serializers.cv_serializers import PublicCVContactSerializer
 from apps.highlights.selectors.highlight_selectors import visible_highlights_for
 from apps.highlights.serializers.highlight_serializers import HighlightSerializer
+from apps.matches.models import MatchDiarySettings
+from apps.matches.rules import ASSISTS_STAT, GOALS_STAT
+from apps.matches.selectors.summary_selectors import current_season, match_summary
 
 
 def get_cv_user(username):
@@ -108,6 +111,43 @@ def get_cv_user(username):
     return user, settings
 
 
+def _season_block(user):
+    """
+    "This season" from the Match diary: totals only, never a match. Present
+    only while the player shows their season on their profile
+    (``MatchDiarySettings.showcase_summary``, one switch for both places) and
+    has played this year; None otherwise.
+    """
+    shown = MatchDiarySettings.objects.filter(
+        user=user, showcase_summary=True
+    ).exists()
+    if not shown:
+        return None
+
+    summary = match_summary(user, year=current_season())
+    if not summary["total_matches"]:
+        return None
+
+    def total(name):
+        return sum(
+            int(row["total"]) for row in summary["stats"]
+            if row["name"].lower() == name.lower()
+        )
+
+    return {
+        "season": summary["current_season"],
+        "matches": summary["total_matches"],
+        "goals": total(GOALS_STAT),
+        "assists": total(ASSISTS_STAT),
+        "wins": summary["wins"],
+        "draws": summary["draws"],
+        "losses": summary["losses"],
+        "clean_sheets": summary["clean_sheets"],
+        "hat_tricks": summary["hat_tricks"],
+        "player_of_match_count": summary["player_of_match_count"],
+    }
+
+
 def cv_payload(user, settings, actor=None):
     """
     The public CV payload for one player.
@@ -156,6 +196,10 @@ def cv_payload(user, settings, actor=None):
         data["achievements"] = AchievementSerializer(
             public_achievements_for(user), many=True
         ).data
+
+    season = _season_block(user)
+    if season is not None:
+        data["season"] = season
 
     if settings.show_highlights:
         # ALWAYS actor=None, even for a signed-in viewer — this is NOT the

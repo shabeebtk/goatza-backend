@@ -16,15 +16,18 @@ what a player opts into showing is the SUMMARY — the totals and the streak —
 never the opponent names, notes and photos the entries themselves carry.
 
 SPORT-AGNOSTIC, permanently. There is no branch on sport name in this module and
-there must never be one — see :func:`match_summary` on ``zero_count`` for how
-football's clean sheets are produced without a line of football in the backend.
+there must never be one. What a clean sheet and a hat-trick are lives in
+``apps/matches/rules.py`` (a stat named "Goals", a position's group), so a sport
+without those simply counts none.
 """
 
 from django.db.models import Avg, Count, Q, Sum
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.matches.models import MatchDiarySettings, MatchEntry, MatchEntryStat
+from apps.matches.rules import clean_sheet_q, hat_trick_exists
 
 # How many matches the form chart shows.
 FORM_LENGTH = 10
@@ -115,6 +118,26 @@ def _played_filters(user, year=None, sport_id=None) -> dict:
     return filters
 
 
+def current_season() -> int:
+    """The season it is now. A season is the calendar year."""
+    return timezone.localdate().year
+
+
+def highlight_counts() -> dict:
+    """
+    Aggregates over a queryset of played matches annotated with
+    ``_hat_trick=hat_trick_exists()``. Shared with the season report.
+    """
+    return {
+        "clean_sheets": Count("id", filter=clean_sheet_q()),
+        "hat_tricks": Count("id", filter=Q(_hat_trick=True)),
+        "captain_count": Count("id", filter=Q(is_captain=True)),
+        "player_of_match_count": Count("id", filter=Q(is_player_of_match=True)),
+        "goals_for": Coalesce(Sum("team_score"), 0),
+        "goals_against": Coalesce(Sum("opponent_score"), 0),
+    }
+
+
 def match_summary(user, *, year=None, sport_id=None) -> dict:
     """
     One player's totals over their played matches.
@@ -125,6 +148,10 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
           "total_matches", "wins", "losses", "draws",
           "minutes_total",        # nulls counted as 0
           "average_rating",       # over rated matches only; None if none are
+          "clean_sheets", "hat_tricks", "captain_count",
+          "player_of_match_count",
+          "goals_for", "goals_against",   # the TEAM's, from the scores
+          "current_season",       # 2026, today's season, whatever `year` is
           "form": [...],          # last 10 ratings, OLDEST FIRST, nulls kept
           "stats": [ {...}, ... ] # one row per stat actually logged
         }
@@ -134,7 +161,8 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
     — the chart is a record of how they felt, and inventing the missing days
     would make it a lie. Oldest first so it reads left to right.
 
-    Each ``stats`` row carries ``stat_field_id``, ``name``, ``short_label``,
+    Each ``stats`` row carries ``stat_field_id``, ``name``, ``name_singular``,
+    ``short_label``,
     ``unit``, ``value_type``, ``total``, ``entries_count`` and ``zero_count``.
     Only stats the player has actually logged appear — an empty catalog row is
     not a zero, it is a stat they do not track.
@@ -158,6 +186,13 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
             "draws": 0,
             "minutes_total": 0,
             "average_rating": None,
+            "clean_sheets": 0,
+            "hat_tricks": 0,
+            "captain_count": 0,
+            "player_of_match_count": 0,
+            "goals_for": 0,
+            "goals_against": 0,
+            "current_season": current_season(),
             "form": [],
             "stats": [],
         }
@@ -165,7 +200,7 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
     filters = _played_filters(user, year, sport_id)
     played = MatchEntry.objects.filter(**filters)
 
-    totals = played.aggregate(
+    totals = played.annotate(_hat_trick=hat_trick_exists()).aggregate(
         total_matches=Count("id"),
         wins=Count("id", filter=Q(result=MatchEntry.Result.WIN)),
         losses=Count("id", filter=Q(result=MatchEntry.Result.LOSS)),
@@ -176,6 +211,7 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
         # Avg ignores NULLs, so this is already "over entries that have one",
         # and it returns None when none do.
         average_rating=Avg("self_rating"),
+        **highlight_counts(),
     )
 
     average_rating = totals["average_rating"]
@@ -199,6 +235,7 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
         .values(
             "stat_field_id",
             "stat_field__name",
+            "stat_field__name_singular",
             "stat_field__short_label",
             "stat_field__unit",
             "stat_field__value_type",
@@ -221,11 +258,19 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
         "draws": totals["draws"],
         "minutes_total": totals["minutes_total"],
         "average_rating": average_rating,
+        "clean_sheets": totals["clean_sheets"],
+        "hat_tricks": totals["hat_tricks"],
+        "captain_count": totals["captain_count"],
+        "player_of_match_count": totals["player_of_match_count"],
+        "goals_for": totals["goals_for"],
+        "goals_against": totals["goals_against"],
+        "current_season": current_season(),
         "form": list(reversed(recent_ratings)),
         "stats": [
             {
                 "stat_field_id": row["stat_field_id"],
                 "name": row["stat_field__name"],
+                "name_singular": row["stat_field__name_singular"],
                 "short_label": row["stat_field__short_label"],
                 "unit": row["stat_field__unit"],
                 "value_type": row["stat_field__value_type"],

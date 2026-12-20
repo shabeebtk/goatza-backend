@@ -15,7 +15,7 @@ from django.db import connection
 from rest_framework import status
 
 from apps.matches.models import MatchEntry
-from apps.matches.tests.base import MatchDiaryTestCase
+from apps.matches.tests.base import SCORES, MatchDiaryTestCase
 
 
 class CreateMatchTests(MatchDiaryTestCase):
@@ -139,7 +139,8 @@ class PromoteFixtureTests(MatchDiaryTestCase):
     def test_one_patch_carries_status_result_minutes_rating_and_stats(self):
         resp = self._update(self.fixture.id, {
             "status": "played",
-            "result": "win",
+            "team_score": 2,
+            "opponent_score": 1,
             "minutes_played": 85,
             "self_rating": 4,
             "notes": "Ran the channel all game.",
@@ -161,7 +162,8 @@ class PromoteFixtureTests(MatchDiaryTestCase):
     def test_promoting_does_not_create_a_second_row(self):
         self._update(self.fixture.id, {
             "status": "played",
-            "result": "draw",
+            "team_score": 0,
+            "opponent_score": 0,
             "stats": self._stat_payload((self.goals, 0)),
         })
 
@@ -169,16 +171,17 @@ class PromoteFixtureTests(MatchDiaryTestCase):
         self.assertEqual(str(MatchEntry.objects.get().id), str(self.fixture.id))
 
     def test_promoting_keeps_what_the_fixture_already_carried(self):
-        self._update(self.fixture.id, {"status": "played", "result": "win"})
+        self._update(self.fixture.id, {"status": "played", **SCORES["win"]})
 
         self.fixture.refresh_from_db()
+        self.assertEqual(self.fixture.status, MatchEntry.Status.PLAYED)
         self.assertEqual(self.fixture.opponent_name, "Riverside FC")
         self.assertEqual(self.fixture.position_id, self.striker.id)
 
     def test_a_promoted_fixture_leaves_the_upcoming_strip(self):
         self.assertEqual(self._upcoming().data["data"]["count"], 1)
 
-        self._update(self.fixture.id, {"status": "played", "result": "win"})
+        self._update(self.fixture.id, {"status": "played", **SCORES["win"]})
 
         self.assertEqual(self._upcoming().data["data"]["count"], 0)
 
@@ -480,12 +483,12 @@ class ListQueryCountTests(MatchDiaryTestCase):
 
         self._auth(self.player)
 
-        # count + the page (sport/position/career_entry joined in) + the stats
-        # prefetch, which carries its own stat_field join.
+        # count + the page (sport/position/career_entry joined in) + the three
+        # prefetches: stats (with their stat_field), photos and goal details.
         with CaptureQueriesContext(connection) as ctx:
             resp = self.client.get("/matches/list?limit=20")
 
         self.assertEqual(resp.data["data"]["count"], 20)
         self.assertEqual(len(self._results(resp)), 20)
         self.assertEqual(len(self._results(resp)[0]["stats"]), 3)
-        self.assertEqual(len(ctx.captured_queries), 3)
+        self.assertEqual(len(ctx.captured_queries), 5)

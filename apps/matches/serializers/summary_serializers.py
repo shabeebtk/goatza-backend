@@ -27,13 +27,13 @@ class MatchSummaryStatSerializer(serializers.Serializer):
       * ``zero_count``    — how many of those were logged AS ZERO, which is not
         the same fact as never having logged it.
 
-    ``zero_count`` is what makes clean sheets work with no football anywhere in
-    the backend: the client reads it off "Goals conceded". Nothing in this app
-    knows what a clean sheet is, and nothing should learn.
+    ``zero_count`` says how often a bowler went wicketless, for any sport. Clean
+    sheets no longer come from it: they are the score's (``clean_sheets``).
     """
 
     stat_field_id = serializers.UUIDField()
     name = serializers.CharField()
+    name_singular = serializers.CharField()
     short_label = serializers.CharField()
     unit = serializers.CharField()
     value_type = serializers.CharField()
@@ -61,6 +61,13 @@ class MatchSummarySerializer(serializers.Serializer):
     draws = serializers.IntegerField()
     minutes_total = serializers.IntegerField()
     average_rating = serializers.FloatField(allow_null=True)
+    clean_sheets = serializers.IntegerField()
+    hat_tricks = serializers.IntegerField()
+    captain_count = serializers.IntegerField()
+    player_of_match_count = serializers.IntegerField()
+    goals_for = serializers.IntegerField()
+    goals_against = serializers.IntegerField()
+    current_season = serializers.IntegerField()
     form = serializers.ListField(
         child=serializers.IntegerField(allow_null=True)
     )

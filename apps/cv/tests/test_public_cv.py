@@ -21,6 +21,7 @@ every viewer including a signed-in scout.
 from datetime import date, timedelta
 
 from django.core.cache import cache
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -36,6 +37,12 @@ from apps.cv.serializers.cv_serializers import (
     CV_PAYLOAD_KEYS,
 )
 from apps.highlights.models import Highlight
+from apps.matches.models import (
+    MatchDiarySettings,
+    MatchEntry,
+    MatchEntryStat,
+    SportMatchStatField,
+)
 from apps.organization.models import (
     Organization,
     OrganizationMember,
@@ -783,3 +790,48 @@ class CVSettingsEndpointTests(CVTestCase):
         self.assertEqual(
             self.client.get(CV_SETTINGS_URL).status_code, status.HTTP_200_OK
         )
+
+
+class SeasonBlockTests(CVTestCase):
+    """This year in the Match diary, behind the diary's own showcase switch."""
+
+    def setUp(self):
+        super().setUp()
+        goals = SportMatchStatField.objects.create(
+            sport=self.sport, name="Goals", value_type="integer"
+        )
+        entry = MatchEntry.objects.create(
+            user=self.player, sport=self.sport, status="played", result="win",
+            date=timezone.localdate(), team_score=3, opponent_score=1,
+            opponent_name="Secret FC",
+        )
+        MatchEntryStat.objects.create(match_entry=entry, stat_field=goals, value=3)
+
+    def season(self):
+        cache.clear()
+        response = self.client.get(CV_URL.format("riya"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertNotIn("Secret FC", response.content.decode())
+        return response.data["data"].get("season")
+
+    def test_absent_until_the_player_shows_their_season(self):
+        self.assertIsNone(self.season())
+
+        MatchDiarySettings.objects.create(user=self.player, showcase_summary=False)
+        self.assertIsNone(self.season())
+
+    def test_totals_and_never_a_match(self):
+        MatchDiarySettings.objects.create(user=self.player, showcase_summary=True)
+
+        season = self.season()
+
+        self.assertEqual(season["matches"], 1)
+        self.assertEqual(season["goals"], 3)
+        self.assertEqual(season["hat_tricks"], 1)
+        self.assertEqual((season["wins"], season["draws"], season["losses"]), (1, 0, 0))
+
+    def test_absent_in_a_year_with_no_match(self):
+        MatchDiarySettings.objects.create(user=self.player, showcase_summary=True)
+        MatchEntry.objects.update(date=date(2020, 1, 1))
+
+        self.assertIsNone(self.season())

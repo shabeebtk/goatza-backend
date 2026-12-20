@@ -1088,6 +1088,16 @@ CELERY_BEAT_SCHEDULE = {
         "options": {"expires": 3300},
     },
 
+    # "How did it go vs {opponent}?", every 15 minutes: fixtures two hours past
+    # kick-off with no result yet (apps/matches/services/reminder_jobs.py).
+    # Expires in 840s: the next tick picks up the same rows, and each is
+    # stamped with its notification, so a player is asked once per fixture.
+    "matches.send_result_reminders": {
+        "task": "matches.send_result_reminders",
+        "schedule": crontab(minute="*/15"),
+        "options": {"expires": 840},
+    },
+
     # The evening trial digest: one notification per player for the day's
     # matching trials that were not pushed instantly, then a purge of alert
     # rows older than 60 days. Expires in an hour: a digest at 19:30 is still

@@ -262,6 +262,7 @@ class MyBadgesChallengeAreaTests(ChallengesTestBase):
         self.assertEqual(sorted(challenge_keys),
                          ["challenge_ended-earned", "challenge_live", "challenge_soon"])
         self.assertEqual(data["areas"], [{"key": "training", "label": "Training"},
+                                         {"key": "matches", "label": "Matches"},
                                          {"key": "challenges", "label": "Challenges"}])
         earned_view = self.view_of(data, "challenge_ended-earned")
         self.assertEqual((earned_view["tier"], earned_view["area"], earned_view["value"]),
@@ -269,16 +270,17 @@ class MyBadgesChallengeAreaTests(ChallengesTestBase):
         live_view = self.view_of(data, "challenge_live")
         self.assertEqual((live_view["tier"], live_view["value"], live_view["next"]),
                          (None, 0, {"tier": "gold", "threshold": 1}))
-        # training first, then challenges (the order of AREAS)
+        # training, matches, then challenges (the order of AREAS)
         areas = [badge["area"] for badge in data["badges"]]
-        self.assertEqual(areas, sorted(areas, key=lambda area: area != "training"))
+        self.assertEqual(areas, sorted(areas, key=list(counters.AREAS).index))
         self.assertEqual(data["total"], len(data["badges"]))
 
     def test_the_area_is_left_out_when_it_has_nothing_to_show(self):
         self.make_challenge("ended", start=-10, end=-1)
         self.make_challenge("far", start=45, end=50)
         data = self.me()
-        self.assertEqual(data["areas"], [{"key": "training", "label": "Training"}])
+        self.assertEqual(data["areas"], [{"key": "training", "label": "Training"},
+                                         {"key": "matches", "label": "Matches"}])
         self.assertFalse(any(key.startswith("challenge_") for key in self.keys(data)))
 
     def test_every_challenge_badge_is_valued_in_one_batch(self):
