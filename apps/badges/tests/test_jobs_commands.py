@@ -188,8 +188,8 @@ class SeedTests(BadgesTestBase):
     def test_the_seed_is_idempotent(self):
         out = StringIO()
         call_command("seed_badges", stdout=out)
-        self.assertIn("0 created, 0 updated, 9 unchanged, 0 skipped", out.getvalue())
-        self.assertEqual(Badge.objects.count(), 9)
+        self.assertIn("0 created, 0 updated, 15 unchanged, 0 skipped", out.getvalue())
+        self.assertEqual(Badge.objects.count(), 15)
         sessions = Badge.objects.get(key="sessions")
         self.assertEqual(
             dict(sessions.tiers.values_list("tier", "threshold")),
@@ -227,7 +227,7 @@ class SeedTests(BadgesTestBase):
         out = StringIO()
         call_command("seed_badges", stdout=out)
         self.assertIn('No sport named "Football"', out.getvalue())
-        self.assertIn("7 created, 0 updated, 0 unchanged, 2 skipped", out.getvalue())
+        self.assertIn("9 created, 0 updated, 0 unchanged, 6 skipped", out.getvalue())
         self.assertFalse(Badge.objects.filter(key__in=["ball_master", "sharpshooter"]).exists())
 
 

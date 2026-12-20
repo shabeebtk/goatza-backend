@@ -15,10 +15,35 @@ page of 20 matches with a dozen stats each must not become 250 queries because
 a row learned to render a chip.
 """
 
-from django.db.models import Prefetch, QuerySet
+from django.db.models import F, Prefetch, QuerySet, Window
+from django.db.models.functions import RowNumber
 
-from apps.matches.models import MatchEntry, MatchEntryStat, SportMatchStatField
+from apps.matches.models import (
+    MatchEntry,
+    MatchEntryStat,
+    SportMatchStatField,
+)
+from apps.matches.rules import (
+    opponent_key,
+    opponent_key_expression,
+    score_display,
+)
 from utils.validations import is_valid_uuid
+
+
+# How many past meetings a fixture previews.
+HEAD_TO_HEAD_PREVIEW = 3
+
+
+def with_entry_joins(queryset) -> QuerySet:
+    """Everything MatchEntrySerializer reads, in a constant number of queries."""
+    return (
+        queryset
+        .select_related(
+            "sport", "position", "career_entry", "career_entry__organization"
+        )
+        .prefetch_related(_stats_prefetch(), "photos", "goals")
+    )
 
 
 def _stats_prefetch() -> Prefetch:
@@ -39,7 +64,7 @@ def _stats_prefetch() -> Prefetch:
     )
 
 
-def owned_match(user, match_id):
+def owned_match(user, match_id, *, include_deleted=False):
     """
     One of ``user``'s live matches, fully joined for the detail screen, or None.
 
@@ -48,17 +73,72 @@ def owned_match(user, match_id):
     ``MatchService._get_owned_match``, which separates 404 from 403 because a
     write needs to tell the player which it was. A read has nothing to gain
     from confirming that another player's match id exists.
+
+    ``include_deleted`` is for one caller: answering a resend of a match
+    (``client_ref``) the player has deleted since.
     """
     if user is None or not is_valid_uuid(match_id):
         return None
 
-    return (
+    rows = MatchEntry.objects.filter(id=match_id, user=user)
+    if not include_deleted:
+        rows = rows.filter(is_deleted=False)
+
+    return with_entry_joins(rows).first()
+
+
+def head_to_head_preview(user, fixtures) -> dict:
+    """
+    ``{fixture id: [{match_id, date, score_display, result}, ...]}`` — the
+    player's last 3 PLAYED matches against each fixture's opponent, newest
+    first, in the same sport. Names are compared trimmed and case-insensitive.
+
+    ONE query for any number of fixtures. A fixture with no opponent name has
+    no history: every unnamed opponent would otherwise look like one team.
+    """
+    fixtures = list(fixtures)
+    wanted = {
+        (fixture.sport_id, opponent_key(fixture.opponent_name))
+        for fixture in fixtures
+        if opponent_key(fixture.opponent_name)
+    }
+    if user is None or not wanted:
+        return {fixture.id: [] for fixture in fixtures}
+
+    rows = (
         MatchEntry.objects
-        .filter(id=match_id, user=user, is_deleted=False)
-        .select_related("sport", "position", "career_entry")
-        .prefetch_related(_stats_prefetch())
-        .first()
+        .filter(user=user, is_deleted=False, status=MatchEntry.Status.PLAYED)
+        .annotate(_opponent=opponent_key_expression())
+        .filter(
+            _opponent__in={name for _, name in wanted},
+            sport_id__in={sport_id for sport_id, _ in wanted},
+        )
+        .annotate(
+            _rank=Window(
+                expression=RowNumber(),
+                partition_by=[F("sport_id"), F("_opponent")],
+                order_by=[F("date").desc(), F("created_at").desc()],
+            )
+        )
+        .filter(_rank__lte=HEAD_TO_HEAD_PREVIEW)
+        .order_by("_rank")
     )
+
+    history = {}
+    for row in rows:
+        history.setdefault((row.sport_id, row._opponent), []).append({
+            "match_id": str(row.id),
+            "date": row.date.isoformat(),
+            "score_display": score_display(row),
+            "result": row.result,
+        })
+
+    return {
+        fixture.id: history.get(
+            (fixture.sport_id, opponent_key(fixture.opponent_name)), []
+        )
+        for fixture in fixtures
+    }
 
 
 def list_matches(user, *, status=None, year=None, sport_id=None) -> QuerySet:
@@ -70,19 +150,16 @@ def list_matches(user, *, status=None, year=None, sport_id=None) -> QuerySet:
     multi-sport player. ``year`` matches on the MATCH date, not on when the row
     was written, for the same reason the streak does.
 
-    Four queries for any page size: the entries, the sport/position/career
-    joins folded into that one, then the stats and their catalog rows.
+    A constant number of queries for any page size: the entries with their
+    sport/position/career joins, then the stats (with their catalog rows), the
+    photos and the goal details.
     """
     if user is None:
         return MatchEntry.objects.none()
 
-    queryset = (
-        MatchEntry.objects
-        .filter(user=user, is_deleted=False)
-        .select_related("sport", "position", "career_entry")
-        .prefetch_related(_stats_prefetch())
-        .order_by("-date", "-created_at")
-    )
+    queryset = with_entry_joins(
+        MatchEntry.objects.filter(user=user, is_deleted=False)
+    ).order_by("-date", "-created_at")
 
     if status:
         queryset = queryset.filter(status=status)
@@ -118,17 +195,13 @@ def upcoming_matches(user, *, limit=None) -> QuerySet:
     if user is None:
         return MatchEntry.objects.none()
 
-    queryset = (
-        MatchEntry.objects
-        .filter(
+    queryset = with_entry_joins(
+        MatchEntry.objects.filter(
             user=user,
             is_deleted=False,
             status=MatchEntry.Status.SCHEDULED,
         )
-        .select_related("sport", "position", "career_entry")
-        .prefetch_related(_stats_prefetch())
-        .order_by("date", "kickoff_time")
-    )
+    ).order_by("date", "kickoff_time")
 
     if limit:
         return queryset[:limit]

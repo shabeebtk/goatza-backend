@@ -21,15 +21,30 @@ Failures raise DRF exceptions so the message reaches the client unchanged:
   * PermissionDenied (403) — not a player, acting as an org, not your match
   * NotFound (404)         — no such live match
   * ValidationError (400)  — everything else (bad ids, foreign or retired stat
-    fields, a fixture carrying a result, a played match being un-played)
+    fields, a fixture carrying a result, a played match being un-played, a
+    played match without a score)
+  * PlanError (403)        — one photo too many for the plan, or a NEW video
+    link / goal detail on an account whose plan doesn't include them
+
+THE SCORE DECIDES THE RESULT. A played match needs both teams' goals, and
+win / draw / loss follows from them (from the shootout when a level match went
+to one). A client's own ``result`` is ignored whenever there is a score. The
+one exception is a sport with no Goals stat: see ``apps/matches/rules.py``.
+
+A DOWNGRADE KEEPS WHAT IS THERE. The plan checks look only at what a write
+ADDS: photos, a video link and goal details already on an entry stay, are still
+returned, and can be removed, whatever the plan says now.
 """
 
 import datetime
 import logging
 import uuid
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 
-from django.db import transaction
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import URLValidator
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_time
 from rest_framework.exceptions import (
@@ -39,11 +54,16 @@ from rest_framework.exceptions import (
 )
 
 from apps.accounts.models import User
+from apps.billing import entitlements
+from apps.billing.catalog import FeatureKey
 from apps.careers.models import CareerEntry
+from apps.matches import rules
 from apps.matches.models import (
     MatchDiarySettings,
     MatchEntry,
     MatchEntryStat,
+    MatchGoal,
+    MatchPhoto,
     SportMatchStatField,
 )
 from services.storage.validators import (
@@ -57,6 +77,12 @@ from apps.sports.models import Sport, SportPosition
 from utils.validations import is_valid_uuid
 
 logger = logging.getLogger(__name__)
+
+SCORE_REQUIRED = "Add the score — your team's goals and the other team's."
+PENALTIES_NEED_A_DRAW = (
+    "Penalties only decide a match when the scores are level."
+)
+GOALS_OVER_SCORE = "Your goals can't be more than your team's score."
 
 
 class MatchService:
@@ -116,7 +142,7 @@ class MatchService:
         return user
 
     @staticmethod
-    def _get_owned_match(user, match_id) -> MatchEntry:
+    def _get_owned_match(user, match_id, *, lock=False) -> MatchEntry:
         """
         Load one live match and prove it belongs to ``user``. Missing, deleted
         and somebody else's are all 404 — deliberately indistinguishable.
@@ -131,7 +157,11 @@ class MatchService:
         if not is_valid_uuid(match_id):
             raise ValidationError(f"'{match_id}' is not a valid match id.")
 
-        match = MatchEntry.objects.filter(
+        rows = MatchEntry.objects.all()
+        if lock:
+            rows = rows.select_for_update()
+
+        match = rows.filter(
             id=match_id,
             user=user,
             is_deleted=False
@@ -359,8 +389,13 @@ class MatchService:
                 "Send both photo_url and photo_public_id, or neither."
             )
 
-        max_url = MatchEntry._meta.get_field("photo_url").max_length
-        max_public_id = MatchEntry._meta.get_field("photo_public_id").max_length
+        return MatchService._check_photo(user, url, public_id)
+
+    @staticmethod
+    def _check_photo(user, url, public_id):
+        """One ``(url, public_id)`` pair, proven to be this player's own image."""
+        max_url = MatchPhoto._meta.get_field("url").max_length
+        max_public_id = MatchPhoto._meta.get_field("public_id").max_length
 
         if len(url) > max_url:
             raise ValidationError(
@@ -383,6 +418,319 @@ class MatchService:
             raise ValidationError(f"Match photo: {exc}")
 
         return url, public_id
+
+    @staticmethod
+    def _wanted_photos(user, payload, current):
+        """
+        The entry's photos after this write, as ``[(url, public_id), ...]``, or
+        None when the payload said nothing about them.
+
+        ``photos`` is the whole list, replace-on-update like ``stats``. An older
+        client sends the single ``photo_url`` / ``photo_public_id`` pair
+        instead, on every save: that pair is the FIRST photo, so it replaces or
+        clears that one and leaves any others alone.
+        """
+        if "photos" in payload:
+            raw = payload["photos"] or []
+            if not isinstance(raw, (list, tuple)):
+                raise ValidationError("Photos must be a list.")
+
+            wanted = []
+            for item in raw:
+                if not isinstance(item, dict):
+                    raise ValidationError("Each photo needs a url and a public_id.")
+                url = (item.get("url") or "").strip()
+                public_id = (item.get("public_id") or "").strip()
+                if not url or not public_id:
+                    raise ValidationError("Each photo needs a url and a public_id.")
+                wanted.append(MatchService._check_photo(user, url, public_id))
+
+            if len({public_id for _, public_id in wanted}) != len(wanted):
+                raise ValidationError("The same photo cannot be added twice.")
+            return wanted
+
+        pair = MatchService._clean_photo(user, payload)
+        if pair is None:
+            return None
+        rest = current[1:]
+        if pair == ("", ""):
+            return rest
+        return [pair] + [photo for photo in rest if photo[1] != pair[1]]
+
+    @staticmethod
+    def _check_photo_limit(account, wanted, current) -> None:
+        """The plan's photos per match, asked only when this write ADDS one."""
+        had = {public_id for _, public_id in current}
+        if all(public_id in had for _, public_id in wanted):
+            return
+
+        key = FeatureKey.PERSON_MATCH_PHOTOS
+        if entitlements.check_limit(
+            account, key, len(wanted) - 1, ceiling=rules.MAX_PHOTOS
+        ) == entitlements.CEILING:
+            limit = entitlements.effective_limit(
+                account, key, ceiling=rules.MAX_PHOTOS
+            )
+            raise ValidationError(f"You can add up to {limit} photos per match.")
+
+    # =================================================================
+    # THE SCORE, AND WHAT HANGS OFF IT
+    # =================================================================
+
+    @staticmethod
+    def _clean_count(value, label, maximum, minimum=0):
+        """A small whole number from ``minimum`` to ``maximum``, or None."""
+        if value in (None, ""):
+            return None
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            raise ValidationError(f"{label} must be a whole number.")
+        if number < minimum or number > maximum:
+            raise ValidationError(
+                f"{label} must be from {minimum} to {maximum}."
+            )
+        return number
+
+    @staticmethod
+    def _clean_bool(value, label) -> bool:
+        if value is None:
+            return False
+        if not isinstance(value, bool):
+            raise ValidationError(f"{label} must be true or false.")
+        return value
+
+    @staticmethod
+    def _clean_video_url(value) -> str:
+        """Any https link. It is stored and opened by the player, never fetched."""
+        url = (value or "").strip()
+        if not url:
+            return ""
+        if len(url) > MatchEntry._meta.get_field("video_url").max_length:
+            raise ValidationError("The video link is too long.")
+        try:
+            URLValidator(schemes=["https"])(url)
+        except DjangoValidationError:
+            raise ValidationError(
+                "Add a full video link that starts with https://"
+            )
+        return url
+
+    @staticmethod
+    def _clean_timezone(value) -> str:
+        default = MatchEntry._meta.get_field("timezone").default
+        if value in (None, ""):
+            return default
+        # Imported here: the diary does not otherwise know training.
+        from apps.training.models import timezone_loads
+
+        if (
+            not isinstance(value, str)
+            or len(value) > 64
+            or not timezone_loads(value)
+        ):
+            raise ValidationError("Choose a valid timezone.")
+        return value
+
+    @staticmethod
+    def _clean_client_ref(value):
+        if value in (None, ""):
+            return None
+        if not is_valid_uuid(value):
+            raise ValidationError("client_ref must be a UUID.")
+        return uuid.UUID(str(value))
+
+    # wire key → (label, choices). Blank clears these, except the format,
+    # which always has a value.
+    _CHOICE_FIELDS = {
+        "venue_type": ("Venue type", MatchEntry.VenueType),
+        "match_format": ("Format", MatchEntry.MatchFormat),
+        "appearance": ("Started or came on", MatchEntry.Appearance),
+    }
+    _TEXT_FIELDS = {
+        "team_name": "Team name",
+        "competition_name": "Competition name",
+        "venue": "Venue",
+    }
+    _COUNT_FIELDS = {
+        "team_score": ("Your team's score", rules.MAX_SCORE),
+        "opponent_score": ("The other team's score", rules.MAX_SCORE),
+        "team_penalties": ("Your team's penalties", rules.MAX_PENALTIES),
+        "opponent_penalties": ("The other team's penalties", rules.MAX_PENALTIES),
+    }
+    _BOOL_FIELDS = {
+        "decided_on_penalties": "Decided on penalties",
+        "is_captain": "Captain",
+        "is_player_of_match": "Player of the match",
+    }
+
+    @staticmethod
+    def _apply_details(entry, payload) -> None:
+        """
+        The fields create and update treat alike: only the keys present in the
+        payload are touched, so a create starts from the model's defaults.
+        """
+        for name, (label, choices) in MatchService._CHOICE_FIELDS.items():
+            if name in payload:
+                setattr(entry, name, MatchService._clean_choice(
+                    payload[name], choices, label,
+                    MatchEntry._meta.get_field(name).get_default() or "",
+                ))
+        for name, label in MatchService._TEXT_FIELDS.items():
+            if name in payload:
+                setattr(entry, name, MatchService._clean_text(
+                    payload[name], name, label
+                ))
+        for name, (label, maximum) in MatchService._COUNT_FIELDS.items():
+            if name in payload:
+                setattr(entry, name, MatchService._clean_count(
+                    payload[name], label, maximum
+                ))
+        for name, label in MatchService._BOOL_FIELDS.items():
+            if name in payload:
+                setattr(entry, name, MatchService._clean_bool(payload[name], label))
+
+        # "It wasn't decided on penalties after all" takes the shootout with
+        # it, unless the same body also sends one (which is then refused).
+        if payload.get("decided_on_penalties") is False:
+            if payload.get("team_penalties") is None:
+                entry.team_penalties = None
+            if payload.get("opponent_penalties") is None:
+                entry.opponent_penalties = None
+
+    @staticmethod
+    def _settle_score(entry) -> None:
+        """
+        Hold a PLAYED entry to a complete score and derive its result. An entry
+        of a sport that has no Goals stat may have no score at all; its result
+        is then the one the player chose.
+        """
+        if entry.status != MatchEntry.Status.PLAYED:
+            return
+
+        team, opponent = entry.team_score, entry.opponent_score
+        pens = (entry.team_penalties, entry.opponent_penalties)
+
+        if team is None and opponent is None:
+            if (
+                entry.decided_on_penalties
+                or pens != (None, None)
+                or rules.scored_in_goals(entry.sport_id)
+            ):
+                raise ValidationError(SCORE_REQUIRED)
+            return
+
+        if team is None or opponent is None:
+            raise ValidationError(SCORE_REQUIRED)
+
+        if entry.decided_on_penalties:
+            if team != opponent:
+                raise ValidationError(PENALTIES_NEED_A_DRAW)
+            if None in pens:
+                raise ValidationError("Add the penalty score for both teams.")
+            if pens[0] == pens[1]:
+                raise ValidationError(
+                    "A penalty shootout has a winner — the two penalty scores "
+                    "can't be the same."
+                )
+        elif pens != (None, None):
+            raise ValidationError(
+                PENALTIES_NEED_A_DRAW if team != opponent
+                else "Turn on “Decided on penalties” to add the penalty score."
+            )
+
+        entry.result = rules.result_of(
+            team, opponent, entry.decided_on_penalties, *pens
+        )
+
+    @staticmethod
+    def _goals_logged(entry, stats) -> int:
+        """The Goals stat after this write (``stats`` None = the stored ones)."""
+        if stats is None:
+            value = entry.stats.filter(
+                stat_field__name__iexact=rules.GOALS_STAT
+            ).values_list("value", flat=True).first()
+            return int(value or 0)
+        for field, value in stats:
+            if field.name.lower() == rules.GOALS_STAT.lower():
+                return int(value)
+        return 0
+
+    @staticmethod
+    def _clean_goals(raw) -> list:
+        """``[{method, minute}]`` → ``[(method, minute), ...]``, in order."""
+        if raw in (None, ""):
+            return []
+        if not isinstance(raw, (list, tuple)):
+            raise ValidationError("Goal details must be a list.")
+        goals = []
+        for index, item in enumerate(raw, start=1):
+            method = item.get("method") if isinstance(item, dict) else None
+            if method not in MatchGoal.Method.values:
+                raise ValidationError(f"Choose how goal {index} was scored.")
+            goals.append((method, MatchService._clean_count(
+                item.get("minute"), f"Goal {index}'s minute", 130, minimum=1
+            )))
+        return goals
+
+    @staticmethod
+    def _check_goals(entry, stats, goals, stored_goals) -> None:
+        """My goals ≤ the team's, and no more goal details than my goals."""
+        logged = MatchService._goals_logged(entry, stats)
+        if entry.team_score is not None and logged > entry.team_score:
+            raise ValidationError(GOALS_OVER_SCORE)
+
+        details = len(stored_goals if goals is None else goals)
+        if details > logged:
+            raise ValidationError(
+                "There are more goal details than goals. Remove one, or add "
+                "the goal first."
+            )
+
+    @staticmethod
+    def _check_plan(account, *, video_url, stored_video, goals, stored_goals):
+        """
+        The two switches, for NEW values only. A video link is new when it
+        isn't the stored one; goal details are new when a (method, minute) is
+        there that wasn't. Clearing or keeping what is there is always allowed.
+        """
+        if video_url and video_url != stored_video:
+            entitlements.require(account, FeatureKey.PERSON_MATCH_VIDEO_LINK)
+        if goals and Counter(goals) - Counter(stored_goals):
+            entitlements.require(account, FeatureKey.PERSON_MATCH_GOAL_DETAILS)
+
+    @staticmethod
+    def _write_photos(entry, wanted) -> list:
+        """
+        Make the entry's photos exactly ``wanted``, in that order. Returns the
+        object keys no longer used. (The caller mirrors the first one onto the
+        entry's old columns, in the save it makes anyway.)
+        """
+        stored = {photo.public_id: photo for photo in entry.photos.all()}
+        keep = {public_id for _, public_id in wanted}
+        dropped = [key for key in stored if key not in keep]
+        if dropped:
+            entry.photos.filter(public_id__in=dropped).delete()
+
+        for order, (url, public_id) in enumerate(wanted):
+            photo = stored.get(public_id)
+            if photo is None:
+                MatchPhoto.objects.create(
+                    match_entry=entry, url=url, public_id=public_id, order=order
+                )
+            elif photo.order != order or photo.url != url:
+                photo.order, photo.url = order, url
+                photo.save(update_fields=["order", "url"])
+
+        return dropped
+
+    @staticmethod
+    def _write_goals(entry, goals) -> None:
+        entry.goals.all().delete()
+        MatchGoal.objects.bulk_create([
+            MatchGoal(match_entry=entry, method=method, minute=minute, order=order)
+            for order, (method, minute) in enumerate(goals)
+        ])
 
     @staticmethod
     def _reject_visibility(payload) -> None:
@@ -557,10 +905,11 @@ class MatchService:
     # =================================================================
 
     @staticmethod
-    def _assert_scheduled_is_blank(status, result, minutes, rating, stat_count) -> None:
+    def _assert_scheduled_is_blank(entry, stat_count, goal_count) -> None:
         """
-        A fixture has not happened yet, so it cannot carry a result, minutes, a
-        rating or stats.
+        A fixture has not happened yet, so it cannot carry a score, a result,
+        minutes, a rating, stats, or anything else about how it went. Where,
+        when, against whom, in what competition, notes and photos are fine.
 
         The DB holds this too (``match_entry_scheduled_has_no_result``), and
         deliberately: a row saying a future match was won is worse than a
@@ -568,18 +917,36 @@ class MatchService:
         of an IntegrityError, and so it also covers stats, which live in
         another table and are past the constraint's reach.
         """
-        if status != MatchEntry.Status.SCHEDULED:
+        if entry.status != MatchEntry.Status.SCHEDULED:
             return
 
         offenders = []
-        if result and result != MatchEntry.Result.NA:
+        if entry.result and entry.result != MatchEntry.Result.NA:
             offenders.append("a result")
-        if minutes is not None:
+        if entry.team_score is not None or entry.opponent_score is not None:
+            offenders.append("a score")
+        if (
+            entry.decided_on_penalties
+            or entry.team_penalties is not None
+            or entry.opponent_penalties is not None
+        ):
+            offenders.append("penalties")
+        if entry.minutes_played is not None:
             offenders.append("minutes played")
-        if rating is not None:
+        if entry.self_rating is not None:
             offenders.append("a rating")
         if stat_count:
             offenders.append("stats")
+        if goal_count:
+            offenders.append("goal details")
+        if entry.appearance:
+            offenders.append("started or came on")
+        if entry.is_captain:
+            offenders.append("a captain mark")
+        if entry.is_player_of_match:
+            offenders.append("a player of the match award")
+        if entry.video_url:
+            offenders.append("a video link")
 
         if offenders:
             raise ValidationError(
@@ -593,94 +960,146 @@ class MatchService:
 
     @staticmethod
     def create_match(actor, **payload) -> MatchEntry:
+        """:meth:`create_or_get`, for callers that only want the entry."""
+        return MatchService.create_or_get(actor, **payload)[0]
+
+    @staticmethod
+    def create_or_get(actor, **payload) -> tuple:
         """
         Log one match — either one already played, or a fixture to come.
+        Returns ``(entry, created)``.
 
         ``payload`` accepts: ``sport`` (required), ``date`` (required),
         ``status``, ``kickoff_time``, ``opponent_name``, ``match_type``,
-        ``result``, ``minutes_played``, ``position``, ``self_rating``,
-        ``notes``, ``career_entry``, ``photo_url`` + ``photo_public_id``, and
-        ``stats`` as ``[{"stat_field": <id>, "value": <number>}, ...]``.
+        ``minutes_played``, ``position``, ``self_rating``, ``notes``,
+        ``career_entry``, ``team_name``, ``venue_type``, ``match_format``,
+        ``competition_name``, ``venue``, ``appearance``, ``is_captain``,
+        ``is_player_of_match``, ``video_url``, ``timezone``, ``client_ref``,
+        the score (``team_score`` + ``opponent_score``, required when played;
+        ``decided_on_penalties`` with ``team_penalties`` +
+        ``opponent_penalties``), ``photos`` as ``[{url, public_id}]`` (or the
+        older ``photo_url`` + ``photo_public_id``), ``goals`` as ``[{method,
+        minute}]``, and ``stats`` as ``[{"stat_field": <id>, "value": n}]``.
+        ``result`` is still accepted and only counts without a score.
 
-        The entry and its stats are written in one transaction, so a rejected
-        stat leaves no half-logged match behind. A played entry then moves the
-        streak inside that same transaction.
+        ``client_ref`` MAKES A RETRY SAFE. An entry this player already made
+        with that ref is returned as it is, with ``created`` False — a deleted
+        one included: a phone resending a match must not bring back one the
+        player has deleted since. The unique constraint settles two requests
+        racing with the same ref.
+
+        The entry, its stats, photos and goal details are written in one
+        transaction, so a rejected stat leaves no half-logged match behind. A
+        played entry then moves the streak inside that same transaction.
         """
         user = MatchService.require_player(actor)
         MatchService._reject_visibility(payload)
 
+        client_ref = MatchService._clean_client_ref(payload.get("client_ref"))
+        if client_ref is not None:
+            existing = MatchEntry.objects.filter(
+                user=user, client_ref=client_ref
+            ).first()
+            if existing is not None:
+                return existing, False
+
         sport = MatchService._resolve_sport(payload.get("sport"))
-
-        status = MatchService._clean_choice(
-            payload.get("status"),
-            MatchEntry.Status,
-            "Status",
-            MatchEntry.Status.PLAYED,
-        )
-        result = MatchService._clean_choice(
-            payload.get("result"),
-            MatchEntry.Result,
-            "Result",
-            MatchEntry.Result.NA,
-        )
-        match_type = MatchService._clean_choice(
-            payload.get("match_type"),
-            MatchEntry.MatchType,
-            "Match type",
-            # The model's default (friendly), not a second opinion of it.
-            MatchEntry._meta.get_field("match_type").default,
-        )
-
-        minutes = MatchService._clean_minutes(payload.get("minutes_played"))
-        rating = MatchService._clean_self_rating(payload.get("self_rating"))
         stats = MatchService._resolve_stats(sport, payload.get("stats"))
-
-        MatchService._assert_scheduled_is_blank(
-            status, result, minutes, rating, len(stats)
-        )
-
-        photo = MatchService._clean_photo(user, payload) or ("", "")
+        goals = MatchService._clean_goals(payload.get("goals"))
+        photos = MatchService._wanted_photos(user, payload, []) or []
 
         entry = MatchEntry(
             user=user,
             sport=sport,
-            status=status,
+            status=MatchService._clean_choice(
+                payload.get("status"),
+                MatchEntry.Status,
+                "Status",
+                MatchEntry.Status.PLAYED,
+            ),
             date=MatchService._clean_date(payload.get("date")),
             kickoff_time=MatchService._clean_time(payload.get("kickoff_time")),
             opponent_name=MatchService._clean_text(
                 payload.get("opponent_name"), "opponent_name", "Opponent name"
             ),
-            match_type=match_type,
-            result=result,
-            minutes_played=minutes,
+            match_type=MatchService._clean_choice(
+                payload.get("match_type"),
+                MatchEntry.MatchType,
+                "Match type",
+                # The model's default (friendly), not a second opinion of it.
+                MatchEntry._meta.get_field("match_type").default,
+            ),
+            result=MatchService._clean_choice(
+                payload.get("result"),
+                MatchEntry.Result,
+                "Result",
+                MatchEntry.Result.NA,
+            ),
+            minutes_played=MatchService._clean_minutes(
+                payload.get("minutes_played")
+            ),
             position=MatchService._resolve_position(
                 sport, payload.get("position")
             ),
-            self_rating=rating,
+            self_rating=MatchService._clean_self_rating(
+                payload.get("self_rating")
+            ),
             notes=(payload.get("notes") or "").strip(),
             career_entry=MatchService._resolve_career_entry(
                 user, payload.get("career_entry")
             ),
-            photo_url=photo[0],
-            photo_public_id=photo[1],
+            video_url=MatchService._clean_video_url(payload.get("video_url")),
+            timezone=MatchService._clean_timezone(payload.get("timezone")),
+            client_ref=client_ref,
         )
+        MatchService._apply_details(entry, payload)
 
-        with transaction.atomic():
-            entry.save()
+        MatchService._assert_scheduled_is_blank(entry, len(stats), len(goals))
+        MatchService._settle_score(entry)
+        MatchService._check_goals(entry, stats, goals, [])
 
-            if stats:
-                MatchService._write_stats(entry, stats)
+        account = entitlements.account_for_user(user)
+        MatchService._check_plan(
+            account,
+            video_url=entry.video_url, stored_video="",
+            goals=goals, stored_goals=[],
+        )
+        MatchService._check_photo_limit(account, photos, [])
+        if photos:
+            entry.photo_url, entry.photo_public_id = photos[0]
 
-            if entry.status == MatchEntry.Status.PLAYED:
-                MatchService.recompute_streak(user)
+        try:
+            with transaction.atomic():
+                entry.save()
 
-        return entry
+                if stats:
+                    MatchService._write_stats(entry, stats)
+                if goals:
+                    MatchService._write_goals(entry, goals)
+                if photos:
+                    MatchService._write_photos(entry, photos)
+
+                if entry.status == MatchEntry.Status.PLAYED:
+                    MatchService.recompute_streak(user)
+        except IntegrityError:
+            # Two sends of one offline entry, at the same moment: the other
+            # request won the unique constraint, so its row is the answer.
+            winner = (
+                MatchEntry.objects.filter(user=user, client_ref=client_ref).first()
+                if client_ref is not None else None
+            )
+            if winner is None:
+                raise
+            return winner, False
+
+        return entry, True
 
     # =================================================================
     # UPDATE
     # =================================================================
 
     @staticmethod
+    @transaction.atomic
     def update_match(actor, match_id, **payload) -> MatchEntry:
         """
         Edit one of the player's own matches. PATCH semantics — only the keys
@@ -706,17 +1125,28 @@ class MatchService:
         to resend ``stats`` (an empty list is fine) in the same PATCH. The
         position is dropped when the sport moves and no new one was sent — the
         old one belongs to a sport this match is no longer about.
+
+        A match logged before scores existed is readable for ever, but the
+        first edit of one has to add its score, like any other played match.
+
+        The row is locked for the whole write: the save below writes every
+        column, and the reminder job may be stamping one of them.
         """
         user = MatchService.require_player(actor)
         MatchService._reject_visibility(payload)
 
-        entry = MatchService._get_owned_match(user, match_id)
+        entry = MatchService._get_owned_match(user, match_id, lock=True)
 
         if not payload:
             raise ValidationError("Nothing to update.")
 
         was_played = entry.status == MatchEntry.Status.PLAYED
-        previous_public_id = entry.photo_public_id
+        previous_time = (entry.date, entry.kickoff_time)
+        stored_video = entry.video_url
+        stored_goals = [(goal.method, goal.minute) for goal in entry.goals.all()]
+        stored_photos = [
+            (photo.url, photo.public_id) for photo in entry.photos.all()
+        ]
 
         # ── sport, and everything that hangs off it ───────────────────
         sport = entry.sport
@@ -813,44 +1243,83 @@ class MatchService:
                 user, payload["career_entry"]
             )
 
-        photo = MatchService._clean_photo(user, payload)
-        if photo is not None:
-            entry.photo_url, entry.photo_public_id = photo
+        if "video_url" in payload:
+            entry.video_url = MatchService._clean_video_url(payload["video_url"])
+
+        MatchService._apply_details(entry, payload)
+
+        goals = (
+            MatchService._clean_goals(payload["goals"])
+            if "goals" in payload else None
+        )
+        photos = MatchService._wanted_photos(user, payload, stored_photos)
 
         # The merged state, not the payload: a fixture stays clean whether the
         # offending value arrived in this PATCH or was somehow already there.
         MatchService._assert_scheduled_is_blank(
-            entry.status,
-            entry.result,
-            entry.minutes_played,
-            entry.self_rating,
+            entry,
             len(stats) if replace_stats else entry.stats.count(),
+            len(stored_goals if goals is None else goals),
+        )
+        MatchService._settle_score(entry)
+        MatchService._check_goals(entry, stats, goals, stored_goals)
+
+        account = entitlements.account_for_user(user)
+        MatchService._check_plan(
+            account,
+            video_url=entry.video_url, stored_video=stored_video,
+            goals=goals, stored_goals=stored_goals,
+        )
+        if photos is not None:
+            MatchService._check_photo_limit(account, photos, stored_photos)
+            entry.photo_url, entry.photo_public_id = (
+                photos[0] if photos else ("", "")
+            )
+
+        if (entry.date, entry.kickoff_time) != previous_time:
+            MatchService._rearm_reminder(entry)
+
+        # Full save: too many fields are conditionally touched for
+        # update_fields to be worth the risk of forgetting one.
+        entry.save()
+
+        if replace_stats:
+            MatchService._write_stats(entry, stats)
+        if goals is not None:
+            MatchService._write_goals(entry, goals)
+        dropped = (
+            MatchService._write_photos(entry, photos) if photos is not None else []
         )
 
-        with transaction.atomic():
-            # Full save: too many fields are conditionally touched for
-            # update_fields to be worth the risk of forgetting one.
-            entry.save()
+        # Covers every case the streak cares about: a fixture promoted to
+        # played, a played entry's date moved, and a played entry edited at
+        # all (cheap enough, and one query decides the whole thing).
+        if was_played or entry.status == MatchEntry.Status.PLAYED:
+            MatchService.recompute_streak(user)
 
-            if replace_stats:
-                MatchService._write_stats(entry, stats)
-
-            # Covers every case the streak cares about: a fixture promoted to
-            # played, a played entry's date moved, and a played entry edited at
-            # all (cheap enough, and one query decides the whole thing).
-            if was_played or entry.status == MatchEntry.Status.PLAYED:
-                MatchService.recompute_streak(user)
-
-        # The old image is now unreferenced. enqueue defers to commit itself,
+        # Those images are now unreferenced. enqueue defers to commit itself,
         # so a storage outage cannot fail an edit that has already committed —
-        # and the delete now retries instead of orphaning the object.
-        if (
-            previous_public_id
-            and previous_public_id != entry.photo_public_id
-        ):
-            enqueue(delete_keys, ([previous_public_id],))
+        # and the delete retries instead of orphaning the object.
+        if dropped:
+            enqueue(delete_keys, (dropped,))
 
         return entry
+
+    @staticmethod
+    def _rearm_reminder(entry) -> None:
+        """
+        A fixture moved to a time whose reminder is still ahead earns its own,
+        as a moved trial does. Moving one that is already due changes nothing:
+        the player was asked once.
+        """
+        from apps.matches.services.reminder_jobs import due_at
+
+        if (
+            entry.status == MatchEntry.Status.SCHEDULED
+            and entry.result_reminder_sent_at is not None
+            and due_at(entry) > timezone.now()
+        ):
+            entry.result_reminder_sent_at = None
 
     # =================================================================
     # DELETE
@@ -861,7 +1330,7 @@ class MatchService:
         """
         Soft delete one match, consistent with posts, messages and highlights.
 
-        The row survives with ``is_deleted``; the photo does not. There is no
+        The row survives with ``is_deleted``; its photos do not. There is no
         undelete, so the object would otherwise sit in the bucket forever — the
         consequence is that a soft-deleted row keeps a ``photo_url`` pointing
         at nothing, which is correct exactly as long as nothing ever reads a
@@ -873,15 +1342,15 @@ class MatchService:
         user = MatchService.require_player(actor)
         entry = MatchService._get_owned_match(user, match_id)
 
-        public_id = entry.photo_public_id
+        public_ids = list(entry.photos.values_list("public_id", flat=True))
 
         entry.is_deleted = True
         entry.save(update_fields=["is_deleted", "updated_at"])
 
         MatchService.recompute_streak(user)
 
-        if public_id:
-            enqueue(delete_keys, ([public_id],))
+        if public_ids:
+            enqueue(delete_keys, (public_ids,))
 
         return entry
 
@@ -905,10 +1374,11 @@ class MatchService:
         write, gets ``last_logged_at`` and the streak's two numbers. Returns
         the diary settings, as it always did.
 
-        Last, AFTER COMMIT, the "On a roll" badge is re-evaluated: a logged
-        match can extend the shared streak it counts. Never breaks the match
-        write (``evaluate_safely``); the match responses don't change, the
-        in-app notification tells the player.
+        Last, AFTER COMMIT, what a training session's save also does: the
+        player's challenges are evaluated, then the badges a match can move
+        (the diary's own counters and the shared streak). Neither ever breaks
+        the match write (both ``*_safely``); the match responses don't change,
+        the in-app notification tells the player.
         """
         streak = StreakService.recompute(user)
 
@@ -925,14 +1395,19 @@ class MatchService:
             "updated_at",
         ])
 
-        # Imported here: matches never imports badges at module level.
-        from apps.badges.services.badge_service import BadgeService
-
-        transaction.on_commit(
-            lambda: BadgeService.evaluate_safely(user, counters=["longest_streak_weeks"])
-        )
+        transaction.on_commit(lambda: MatchService._evaluate_badges(user))
 
         return settings
+
+    @staticmethod
+    def _evaluate_badges(user) -> None:
+        # Imported here: matches never imports badges at module level.
+        from apps.badges.counters import MATCH_COUNTERS
+        from apps.badges.services.badge_service import BadgeService
+        from apps.badges.services.challenge_service import ChallengeService
+
+        ChallengeService.evaluate_safely(user)
+        BadgeService.evaluate_safely(user, counters=list(MATCH_COUNTERS))
 
     # The week arithmetic moved to StreakService; these stay as thin wrappers
     # (tests/test_streaks.py calls _longest_streak directly).

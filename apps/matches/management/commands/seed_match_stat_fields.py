@@ -57,6 +57,34 @@ CRICKET_STAT_FIELDS = [
     (11, "Run outs", "RO", INTEGER, "", (), False),
 ]
 
+# "1 Goal" beside "2 Goals". A stat with no entry reads the same either way
+# ("Distance covered"); rules of English are not worth a guess in code.
+SINGULARS = {
+    "Goals": "Goal",
+    "Assists": "Assist",
+    "Shots on target": "Shot on target",
+    "Shots": "Shot",
+    "Key passes": "Key pass",
+    "Tackles": "Tackle",
+    "Interceptions": "Interception",
+    "Saves": "Save",
+    "Goals conceded": "Goal conceded",
+    "Yellow cards": "Yellow card",
+    "Red cards": "Red card",
+    "Distance covered": "Distance covered",
+    "Runs scored": "Run scored",
+    "Wickets": "Wicket",
+    "Catches": "Catch",
+    "Balls faced": "Ball faced",
+    "Fours": "Four",
+    "Sixes": "Six",
+    "Balls bowled": "Ball bowled",
+    "Runs conceded": "Run conceded",
+    "Maidens": "Maiden",
+    "Stumpings": "Stumping",
+    "Run outs": "Run out",
+}
+
 
 class Command(BaseCommand):
     help = "Seed per-sport match stat fields for the Match Diary"
@@ -81,10 +109,11 @@ class Command(BaseCommand):
             return
 
         for order, name, short_label, value_type, unit, positions, is_primary in stat_fields:
-            field, _ = SportMatchStatField.objects.get_or_create(
+            field, created = SportMatchStatField.objects.get_or_create(
                 sport=sport,
                 name=name,
                 defaults={
+                    "name_singular": SINGULARS.get(name, ""),
                     "short_label": short_label,
                     "unit": unit,
                     "value_type": value_type,
@@ -92,6 +121,12 @@ class Command(BaseCommand):
                     "order": order,
                 }
             )
+
+            # A row seeded before the column existed: fill it, only while blank,
+            # so an admin's own wording is kept.
+            if not created and not field.name_singular and name in SINGULARS:
+                field.name_singular = SINGULARS[name]
+                field.save(update_fields=["name_singular"])
 
             for position_name in positions:
                 position = SportPosition.objects.filter(

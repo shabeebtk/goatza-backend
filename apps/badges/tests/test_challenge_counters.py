@@ -16,7 +16,8 @@ class WindowedCounterTests(ChallengesTestBase):
         self.assertEqual(
             {key for key, counter in counters.COUNTERS.items() if counter.windowable},
             {"training_sessions", "training_hours", "new_bests", "distinct_exercises",
-             "category_count", "category_made"},
+             "category_count", "category_made", "matches_played", "match_goals",
+             "match_assists", "hat_tricks", "clean_sheets", "player_of_match"},
         )
         for key in ("longest_streak_weeks", "programs_completed", "challenge_completed"):
             self.assertFalse(counters.COUNTERS[key].windowable, key)

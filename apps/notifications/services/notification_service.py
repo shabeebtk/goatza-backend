@@ -247,6 +247,15 @@ def streak_at_risk_copy(data) -> tuple:
     )
 
 
+def match_result_reminder_copy(data) -> tuple:
+    """(title, body) for a match_result_reminder, from `data` alone."""
+    opponent = str(data.get("opponent_name") or "").strip()
+    title = (
+        f"How did it go vs {opponent}?" if opponent else "How did your match go?"
+    )
+    return title, "Add your result"
+
+
 BADGE_TIER_LABELS = {"bronze": "Bronze", "silver": "Silver", "gold": "Gold"}
 
 
@@ -649,6 +658,9 @@ def build_notification_payload(notification: "Notification") -> dict:
 
     elif notification.type == Notification.Type.STREAK_AT_RISK:
         title, body = streak_at_risk_copy(notification.data)
+
+    elif notification.type == Notification.Type.MATCH_RESULT_REMINDER:
+        title, body = match_result_reminder_copy(notification.data)
 
     elif notification.type == Notification.Type.BADGE_EARNED:
         # Never pushed (in-app only); here so a payload built for it reads right.
@@ -1336,6 +1348,27 @@ class NotificationService:
         )
         if notification is not None:
             _dispatch(notification)
+        return notification
+
+    @staticmethod
+    def match_result_reminder(user, entry):
+        """
+        "How did it go vs {opponent}?", in-app and push. NO ACTOR. Called ONLY
+        by matches.send_result_reminders, inside the transaction that stamps
+        ``result_reminder_sent_at``: that stamp is the idempotency, NOT a dedup
+        key here, because a fixture moved to a later day earns another one (the
+        trial_reminder reasoning).
+        """
+        notification = Notification.objects.create(
+            type=Notification.Type.MATCH_RESULT_REMINDER,
+            data={
+                "match_id": str(entry.id),
+                "opponent_name": entry.opponent_name,
+                "date": entry.date.isoformat(),
+            },
+            **NotificationService._recipient_kwargs(recipient_user=user),
+        )
+        _dispatch(notification)
         return notification
 
     @staticmethod

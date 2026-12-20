@@ -16,8 +16,11 @@ had to defend itself against the string "banana" would be answering to HTTP,
 and a bad ``?year=`` must be a 400 with a sentence in it, never a 500.
 """
 
+import csv
 import logging
 
+from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework.exceptions import (
     NotFound,
     PermissionDenied,
@@ -27,13 +30,23 @@ from rest_framework.exceptions import (
 from core.views.base_views import BaseAPIView
 from apps.billing import entitlements
 from apps.billing.catalog import FeatureKey
+from apps.billing.errors import PlanError, plan_error_response
 from apps.matches.models import MatchEntry
+from apps.matches.rules import scored_in_goals
 from apps.matches.selectors.insights_selectors import insights, locked_insights
 from apps.matches.selectors.match_selectors import (
     active_stat_fields,
+    head_to_head_preview,
     list_matches,
     owned_match,
     upcoming_matches,
+)
+from apps.matches.selectors.report_selectors import (
+    export_rows,
+    match_card,
+    season_card,
+    season_report,
+    seasons_played,
 )
 from apps.matches.selectors.summary_selectors import (
     get_showcase_user,
@@ -45,6 +58,7 @@ from apps.matches.serializers.diary_settings_serializers import (
 )
 from apps.matches.serializers.match_serializers import (
     MatchEntryCreateSerializer,
+    MatchEntryDetailSerializer,
     MatchEntrySerializer,
     MatchEntryUpdateSerializer,
     UpcomingMatchSerializer,
@@ -82,12 +96,23 @@ MIN_YEAR = 1900
 MAX_YEAR = 2100
 
 
+# What _service_error turns into an answer. PlanError is listed explicitly: it is
+# none of the other three, and the broad `except Exception` below each of these
+# would make a plan's refusal a 500.
+HANDLED = (ValidationError, PermissionDenied, NotFound, PlanError)
+
+
 def _service_error(tag, exc):
     """
     Map a service/selector exception onto the standard response envelope:
-    ValidationError → 400, PermissionDenied → 403, NotFound → 404. The message
-    the service wrote is what the client reads.
+    ValidationError → 400, PermissionDenied → 403, NotFound → 404, and a plan's
+    refusal → billing's own 403 (``plan_limit`` / ``plan_required``). The
+    message the service wrote is what the client reads.
     """
+    if isinstance(exc, PlanError):
+        logger.info(f"{tag} | Plan | {exc.message}")
+        return plan_error_response(exc)
+
     if isinstance(exc, ValidationError):
         flat = flatten_validation_error(exc.detail)
         logger.warning(f"{tag} | Validation Error | {flat['message']}")
@@ -203,6 +228,21 @@ def _parse_season(request):
     return season
 
 
+def _parse_report_season(request):
+    """``?season`` for the report and the season card: one year, this one by default."""
+    if request.query_params.get("season") == "all":
+        raise ValidationError("season must be a year.")
+    return _parse_season(request) or timezone.localdate().year
+
+
+def _entry_payload(user, entry):
+    """One entry as its detail: a fixture with its last meetings."""
+    context = {}
+    if entry.status == MatchEntry.Status.SCHEDULED:
+        context["head_to_head"] = head_to_head_preview(user, [entry])
+    return MatchEntryDetailSerializer(entry, context=context).data
+
+
 def _parse_sport_id(request, *, required=False):
     """
     ``?sport_id``, validated as a UUID.
@@ -246,7 +286,11 @@ def _parse_status(request):
 # ─────────────────────────────────────────────
 
 class CreateMatchAPIView(BaseAPIView):
-    """POST /matches/create — log a played match, or schedule a fixture."""
+    """
+    POST /matches/create — log a played match, or schedule a fixture.
+
+    201, or 200 with the stored entry when its ``client_ref`` was used before.
+    """
 
     def post(self, request):
         TAG = "CreateMatchAPIView"
@@ -258,24 +302,30 @@ class CreateMatchAPIView(BaseAPIView):
             serializer = MatchEntryCreateSerializer(data=request.data)
             serializer.is_valid(raise_exception=True)
 
-            match = MatchService.create_match(
+            match, created = MatchService.create_or_get(
                 request.actor,
                 **serializer.validated_data
             )
 
-            logger.info(f"{TAG} | Match created | match_id={match.id}")
+            logger.info(
+                f"{TAG} | Match {'created' if created else 'already there'} "
+                f"| match_id={match.id}"
+            )
+
+            # Re-read through the selector so the response is the stored row
+            # with its joins, not the half-populated object the write left in
+            # memory. A resend (same client_ref) answers with the stored entry
+            # even when the player has deleted it since.
+            entry = owned_match(user, match.id, include_deleted=not created)
 
             return response_data(
                 success=True,
                 message="Match logged",
-                status_code=201,
-                # Re-read through the selector so the response is the stored
-                # row with its joins, not the half-populated object the write
-                # left in memory.
-                data=MatchEntrySerializer(owned_match(user, match.id)).data,
+                status_code=201 if created else 200,
+                data=_entry_payload(user, entry),
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -314,10 +364,10 @@ class UpdateMatchAPIView(BaseAPIView):
             return response_data(
                 success=True,
                 message="Match updated",
-                data=MatchEntrySerializer(owned_match(user, match.id)).data,
+                data=_entry_payload(user, owned_match(user, match.id)),
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -329,8 +379,35 @@ class UpdateMatchAPIView(BaseAPIView):
             )
 
 
-class DeleteMatchAPIView(BaseAPIView):
-    """DELETE /matches/<match_id> — soft delete, owner only."""
+class MatchDetailAPIView(BaseAPIView):
+    """
+    GET /matches/<match_id> — one entry, a fixture with ``head_to_head_preview``.
+    DELETE /matches/<match_id> — soft delete.
+
+    Owner only, both; anyone else's id is the same 404 as one that isn't there.
+    """
+
+    def get(self, request, match_id):
+        TAG = "MatchDetailAPIView"
+        try:
+            user = MatchService.require_player(request.actor)
+
+            entry = owned_match(user, match_id)
+            if entry is None:
+                raise NotFound("Match not found.")
+
+            return response_data(success=True, data=_entry_payload(user, entry))
+
+        except HANDLED as e:
+            return _service_error(TAG, e)
+
+        except Exception as e:
+            logger.exception(f"{TAG} | Error | {str(e)}")
+            return response_data(
+                success=False,
+                message="Something went wrong",
+                status_code=500,
+            )
 
     def delete(self, request, match_id):
         TAG = "DeleteMatchAPIView"
@@ -345,7 +422,7 @@ class DeleteMatchAPIView(BaseAPIView):
                 data={"id": str(match.id)},
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -399,7 +476,7 @@ class MatchListAPIView(BaseAPIView):
                 },
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -436,19 +513,23 @@ class UpcomingMatchesAPIView(BaseAPIView):
 
             limit = min(limit, MAX_UPCOMING_LIMIT)
 
-            fixtures = upcoming_matches(user, limit=limit)
+            fixtures = list(upcoming_matches(user, limit=limit))
 
             return response_data(
                 success=True,
                 data={
                     "count": len(fixtures),
                     "results": UpcomingMatchSerializer(
-                        fixtures, many=True
+                        fixtures,
+                        many=True,
+                        context={
+                            "head_to_head": head_to_head_preview(user, fixtures)
+                        },
                     ).data,
                 },
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -495,7 +576,7 @@ class MatchSummaryAPIView(BaseAPIView):
                 data=MatchSummarySerializer(summary).data,
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -535,7 +616,7 @@ class MatchInsightsAPIView(BaseAPIView):
             )
             return response_data(success=True, data=data)
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -545,6 +626,98 @@ class MatchInsightsAPIView(BaseAPIView):
                 message="Something went wrong",
                 status_code=500,
             )
+
+
+class _OwnerReadAPIView(BaseAPIView):
+    """The shared frame of the owner-only reads below: ``read`` answers them."""
+
+    def read(self, request, user, **kwargs):
+        raise NotImplementedError
+
+    def get(self, request, **kwargs):
+        TAG = type(self).__name__
+        try:
+            user = MatchService.require_player(request.actor)
+            return self.read(request, user, **kwargs)
+
+        except HANDLED as e:
+            return _service_error(TAG, e)
+
+        except Exception as e:
+            logger.exception(f"{TAG} | Error | {str(e)}")
+            return response_data(
+                success=False,
+                message="Something went wrong",
+                status_code=500,
+            )
+
+
+class MatchReportAPIView(_OwnerReadAPIView):
+    """
+    GET /matches/report ?season=YYYY &sport_id= — everything the printable
+    season report draws (``report_selectors.season_report``). This year by
+    default. Behind ``person.match_report``: 403 ``plan_required`` without it.
+    """
+
+    def read(self, request, user):
+        entitlements.require(
+            entitlements.account_for_user(user), FeatureKey.PERSON_MATCH_REPORT
+        )
+        data = season_report(
+            user, _parse_report_season(request), _parse_sport_id(request)
+        )
+        data["seasons"] = seasons_played(user)
+        return response_data(success=True, data=data)
+
+
+class MatchExportAPIView(_OwnerReadAPIView):
+    """
+    GET /matches/export.csv ?season=YYYY|all — the player's played matches, one
+    per row. Behind ``person.match_report`` too.
+
+    UTF-8 WITH A BOM: Excel opens a CSV without one in the machine's old
+    codepage, and a ground named in Malayalam comes out as noise.
+    """
+
+    def read(self, request, user):
+        entitlements.require(
+            entitlements.account_for_user(user), FeatureKey.PERSON_MATCH_REPORT
+        )
+        season = _parse_season(request)
+
+        response = HttpResponse(content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = (
+            f'attachment; filename="goatza-matches-{season or "all"}.csv"'
+        )
+        response["Cache-Control"] = "private, no-store"
+        response.write("\ufeff")
+        csv.writer(response).writerows(export_rows(user, season))
+        return response
+
+
+class MatchCardAPIView(_OwnerReadAPIView):
+    """
+    GET /matches/<match_id>/card — one played match as its share card's numbers,
+    and the designs the plan includes. A fixture has no card: the same 404.
+    """
+
+    def read(self, request, user, match_id):
+        entry = owned_match(user, match_id)
+        if entry is None or entry.status != MatchEntry.Status.PLAYED:
+            raise NotFound("Match not found.")
+        return response_data(success=True, data=match_card(user, entry))
+
+
+class SeasonCardAPIView(_OwnerReadAPIView):
+    """GET /matches/card/season ?season=YYYY &sport_id= — the season's share card."""
+
+    def read(self, request, user):
+        return response_data(
+            success=True,
+            data=season_card(
+                user, _parse_report_season(request), _parse_sport_id(request)
+            ),
+        )
 
 
 class ShowcaseMatchSummaryAPIView(BaseAPIView):
@@ -616,7 +789,7 @@ class ShowcaseMatchSummaryAPIView(BaseAPIView):
                 data=ShowcaseMatchSummarySerializer(payload).data,
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -655,13 +828,17 @@ class MatchStatFieldsAPIView(BaseAPIView):
                 success=True,
                 data={
                     "count": len(fields),
+                    # Whether a played match of this sport needs a score
+                    # (apps/matches/rules.py): the form asks before the
+                    # service refuses.
+                    "score_required": scored_in_goals(sport_id),
                     "results": MatchStatFieldSerializer(
                         fields, many=True
                     ).data,
                 },
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -696,7 +873,7 @@ class MatchDiarySettingsAPIView(BaseAPIView):
                 data=MatchDiarySettingsSerializer(settings).data,
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:
@@ -726,7 +903,7 @@ class MatchDiarySettingsAPIView(BaseAPIView):
                 data=MatchDiarySettingsSerializer(settings).data,
             )
 
-        except (ValidationError, PermissionDenied, NotFound) as e:
+        except HANDLED as e:
             return _service_error(TAG, e)
 
         except Exception as e:

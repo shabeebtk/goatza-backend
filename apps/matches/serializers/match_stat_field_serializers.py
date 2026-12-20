@@ -32,6 +32,7 @@ class MatchStatFieldSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "name_singular",
             "short_label",
             "unit",
             "value_type",

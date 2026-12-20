@@ -39,6 +39,13 @@ class FeatureKey(models.TextChoices):
     PERSON_HIGHLIGHTS = "person.highlights", "Highlight videos"
     PERSON_CV_DESIGNS = "person.cv_designs", "CV designs"
     PERSON_MATCH_STATS = "person.match_stats", "Advanced match stats"
+    PERSON_MATCH_PHOTOS = "person.match_photos", "Match photos"
+    PERSON_MATCH_VIDEO_LINK = "person.match_video_link", "Match video link"
+    PERSON_MATCH_GOAL_DETAILS = "person.match_goal_details", "Goal details"
+    PERSON_MATCH_CARD_DESIGNS = (
+        "person.match_card_designs", "Match share card designs"
+    )
+    PERSON_MATCH_REPORT = "person.match_report", "Season report & export"
     PERSON_TRAINING_ROUTINES = (
         "person.training_routines", "Custom training routines"
     )
@@ -132,9 +139,35 @@ FEATURES = {
             default=False, free=False, pro=True,
             free_display="Classic", pro_display="3 designs",
         ),
+        # The Match diary. Every default is OPEN, advanced stats included
+        # (they were Pro-only-and-off until billing 0013): while plans are off
+        # nothing in the diary is gated.
         _switch(
             K.PERSON_MATCH_STATS, "Advanced match stats",
-            default=False, free=False, pro=True,
+            default=True, free=False, pro=True,
+        ),
+        _limit(
+            K.PERSON_MATCH_PHOTOS, "Match photos", "photos", "photo",
+            default=5, free=1, pro=5,
+            message="Your plan includes {count} per match.",
+            free_display="1 per match", pro_display="5 per match",
+        ),
+        _switch(
+            K.PERSON_MATCH_VIDEO_LINK, "Match video link",
+            default=True, free=False, pro=True,
+        ),
+        _switch(
+            K.PERSON_MATCH_GOAL_DETAILS, "Goal details",
+            default=True, free=False, pro=True,
+        ),
+        _switch(
+            K.PERSON_MATCH_CARD_DESIGNS, "Match share card designs",
+            default=True, free=False, pro=True,
+            free_display="Classic", pro_display="4 designs",
+        ),
+        _switch(
+            K.PERSON_MATCH_REPORT, "Season report & export",
+            default=True, free=False, pro=True,
         ),
         # Training (apps/training). The defaults are what everyone gets while
         # plans are off, and they are EVERYTHING OPEN: no routine cap, the

@@ -22,7 +22,7 @@ from django.test.utils import CaptureQueriesContext
 
 from apps.matches.models import MatchDiarySettings
 from apps.matches.services.match_services import MatchService
-from apps.matches.tests.base import MatchDiaryTestCase
+from apps.matches.tests.base import SCORES, MatchDiaryTestCase
 
 
 class ConsecutiveWeeksTests(MatchDiaryTestCase):
@@ -227,7 +227,7 @@ class StreakRecomputationTests(MatchDiaryTestCase):
         fixture = self._fixture(date=self.monday - timedelta(weeks=3))
         self.assertEqual(self._settings().current_streak_weeks, 3)
 
-        self._update(fixture.id, {"status": "played", "result": "win"})
+        self._update(fixture.id, {"status": "played", **SCORES["win"]})
 
         self.assertEqual(self._settings().current_streak_weeks, 4)
 

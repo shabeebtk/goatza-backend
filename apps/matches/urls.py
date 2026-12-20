@@ -2,12 +2,16 @@ from django.urls import path
 
 from apps.matches.views.match_views import (
     CreateMatchAPIView,
-    DeleteMatchAPIView,
+    MatchCardAPIView,
+    MatchDetailAPIView,
     MatchDiarySettingsAPIView,
+    MatchExportAPIView,
     MatchInsightsAPIView,
     MatchListAPIView,
+    MatchReportAPIView,
     MatchStatFieldsAPIView,
     MatchSummaryAPIView,
+    SeasonCardAPIView,
     ShowcaseMatchSummaryAPIView,
     UpcomingMatchesAPIView,
     UpdateMatchAPIView,
@@ -41,7 +45,14 @@ urlpatterns = [
     path('summary/<str:username>', ShowcaseMatchSummaryAPIView.as_view()),
     path('settings', MatchDiarySettingsAPIView.as_view()),
     path('stat-fields', MatchStatFieldsAPIView.as_view()),
+    # The season report and its CSV (Pro: person.match_report).
+    path('report', MatchReportAPIView.as_view()),
+    path('export.csv', MatchExportAPIView.as_view()),
+    # The share cards' numbers; the images are drawn by the frontend.
+    path('card/season', SeasonCardAPIView.as_view()),
 
     path('<uuid:match_id>/update', UpdateMatchAPIView.as_view()),
-    path('<uuid:match_id>', DeleteMatchAPIView.as_view()),
+    path('<uuid:match_id>/card', MatchCardAPIView.as_view()),
+    # GET the entry, DELETE it.
+    path('<uuid:match_id>', MatchDetailAPIView.as_view()),
 ]

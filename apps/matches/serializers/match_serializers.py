@@ -18,7 +18,14 @@ from rest_framework import serializers
 
 from django.utils import timezone
 
-from apps.matches.models import MatchEntry, MatchEntryStat
+from apps.matches.models import MatchEntry, MatchEntryStat, MatchGoal, MatchPhoto
+from apps.matches.rules import (
+    MAX_PENALTIES,
+    MAX_SCORE,
+    highlights_of,
+    score_display,
+    team_display,
+)
 from apps.sports.serializers.sports_serializers import (
     SportPositionSerializer,
     SportSerializer,
@@ -39,6 +46,9 @@ class MatchEntryStatSerializer(serializers.ModelSerializer):
 
     stat_field_id = serializers.UUIDField(source="stat_field.id", read_only=True)
     name = serializers.CharField(source="stat_field.name", read_only=True)
+    name_singular = serializers.CharField(
+        source="stat_field.name_singular", read_only=True
+    )
     short_label = serializers.CharField(
         source="stat_field.short_label", read_only=True
     )
@@ -58,6 +68,7 @@ class MatchEntryStatSerializer(serializers.ModelSerializer):
         fields = [
             "stat_field_id",
             "name",
+            "name_singular",
             "short_label",
             "unit",
             "value_type",
@@ -72,7 +83,8 @@ class MatchCareerEntrySerializer(serializers.Serializer):
     The compact career stint a match hangs off — enough for the row to say
     "during your spell at Riverside FC" without a second request.
 
-    Four fields, deliberately. The full ``CareerEntrySerializer`` carries dates,
+    A handful of fields, deliberately. ``organization`` is the linked club's
+    page (``{id, username}``), or null for a club that isn't on Goatza. The full ``CareerEntrySerializer`` carries dates,
     positions, squad level and a nested organization, none of which a diary row
     prints; pulling it in would make every match page pay for the career page.
     ``verification_status`` is here because a verified stint is worth a tick
@@ -83,9 +95,56 @@ class MatchCareerEntrySerializer(serializers.Serializer):
     title = serializers.CharField(read_only=True)
     organization_name = serializers.CharField(read_only=True)
     verification_status = serializers.CharField(read_only=True)
+    organization = serializers.SerializerMethodField()
+
+    def get_organization(self, obj):
+        organization = obj.organization if obj.organization_id else None
+        if organization is None:
+            return None
+        return {"id": str(organization.id), "username": organization.username}
 
 
-class MatchEntrySerializer(serializers.ModelSerializer):
+class MatchPhotoSerializer(serializers.ModelSerializer):
+    """``public_id`` goes out because the client sends the whole list back."""
+
+    class Meta:
+        model = MatchPhoto
+        fields = ["id", "url", "public_id"]
+        read_only_fields = fields
+
+
+class MatchGoalSerializer(serializers.ModelSerializer):
+    method_label = serializers.CharField(
+        source="get_method_display", read_only=True
+    )
+
+    class Meta:
+        model = MatchGoal
+        fields = ["method", "method_label", "minute"]
+        read_only_fields = fields
+
+
+class MatchDisplayFields(serializers.Serializer):
+    """
+    The computed half of an entry, the same three on every payload that shows
+    a match: what the team is called, how the score reads, what stood out.
+    """
+
+    team_display = serializers.SerializerMethodField()
+    score_display = serializers.SerializerMethodField()
+    highlights = serializers.SerializerMethodField()
+
+    def get_team_display(self, obj):
+        return team_display(obj)
+
+    def get_score_display(self, obj):
+        return score_display(obj)
+
+    def get_highlights(self, obj):
+        return highlights_of(obj)
+
+
+class MatchEntrySerializer(MatchDisplayFields, serializers.ModelSerializer):
     """
     One match, as the diary list and the detail screen read it.
 
@@ -98,38 +157,88 @@ class MatchEntrySerializer(serializers.ModelSerializer):
     position = SportPositionSerializer(read_only=True)
     stats = MatchEntryStatSerializer(many=True, read_only=True)
     career_entry = MatchCareerEntrySerializer(read_only=True)
+    photos = MatchPhotoSerializer(many=True, read_only=True)
+    goals = MatchGoalSerializer(many=True, read_only=True)
+    # The first photo, for clients from before there could be several.
+    photo_url = serializers.SerializerMethodField()
 
     class Meta:
         model = MatchEntry
         fields = [
             "id",
+            "client_ref",
             "sport",
             "status",
             "date",
             "kickoff_time",
+            "timezone",
             "opponent_name",
+            "team_name",
+            "team_display",
+            "career_entry",
             "match_type",
+            "match_format",
+            "venue_type",
+            "competition_name",
+            "venue",
+            "team_score",
+            "opponent_score",
+            "decided_on_penalties",
+            "team_penalties",
+            "opponent_penalties",
+            "score_display",
             "result",
+            "highlights",
             "minutes_played",
+            "appearance",
             "position",
+            "is_captain",
+            "is_player_of_match",
             "self_rating",
             "notes",
-            "career_entry",
             "photo_url",
+            "photos",
+            "video_url",
+            "goals",
             "stats",
             "created_at",
             "updated_at",
         ]
         read_only_fields = fields
 
+    def get_photo_url(self, obj):
+        photos = obj.photos.all()
+        return photos[0].url if photos else obj.photo_url
 
-class UpcomingMatchSerializer(serializers.ModelSerializer):
+
+class MatchEntryDetailSerializer(MatchEntrySerializer):
+    """
+    One entry on its own (the detail, create and update answers): the same
+    fields, plus a fixture's last meetings with its opponent. The view puts
+    them in ``context["head_to_head"]``; a played match has none.
+    """
+
+    head_to_head_preview = serializers.SerializerMethodField()
+
+    class Meta(MatchEntrySerializer.Meta):
+        fields = [*MatchEntrySerializer.Meta.fields, "head_to_head_preview"]
+        read_only_fields = fields
+
+    def get_head_to_head_preview(self, obj):
+        return self.context.get("head_to_head", {}).get(obj.id, [])
+
+
+class UpcomingMatchSerializer(MatchDisplayFields, serializers.ModelSerializer):
     """
     A fixture in the "Up next" strip — deliberately lighter than the full entry.
 
-    No result, minutes, rating, notes or stats: a scheduled match cannot have
+    No result, score, minutes, rating or stats: a scheduled match cannot have
     any of them (see ``match_entry_scheduled_has_no_result``), so returning them
-    as a row of nulls would only invite a client to render empty chips.
+    as a row of nulls would only invite a client to render empty chips. What it
+    does carry is everything "Add result" prefills.
+
+    ``head_to_head_preview``: the last 3 played matches against this opponent
+    (``match_selectors.head_to_head_preview``), through the context.
 
     ``is_overdue`` is the one computed field and the reason this strip exists on
     the profile at all: a fixture whose date has passed and that was never
@@ -140,7 +249,11 @@ class UpcomingMatchSerializer(serializers.ModelSerializer):
 
     sport = SportSerializer(read_only=True)
     position = SportPositionSerializer(read_only=True)
+    career_entry = MatchCareerEntrySerializer(read_only=True)
     is_overdue = serializers.SerializerMethodField()
+    head_to_head_preview = serializers.SerializerMethodField()
+    score_display = None
+    highlights = None
 
     class Meta:
         model = MatchEntry
@@ -148,13 +261,26 @@ class UpcomingMatchSerializer(serializers.ModelSerializer):
             "id",
             "date",
             "kickoff_time",
+            "timezone",
             "opponent_name",
+            "team_name",
+            "team_display",
+            "career_entry",
             "match_type",
+            "match_format",
+            "venue_type",
+            "competition_name",
+            "venue",
+            "notes",
             "sport",
             "position",
             "is_overdue",
+            "head_to_head_preview",
         ]
         read_only_fields = fields
+
+    def get_head_to_head_preview(self, obj):
+        return self.context.get("head_to_head", {}).get(obj.id, [])
 
     def get_is_overdue(self, obj):
         # Strictly before today: a fixture kicking off later this evening is
@@ -186,7 +312,81 @@ class MatchEntryStatWriteSerializer(serializers.Serializer):
     value = serializers.DecimalField(max_digits=8, decimal_places=2)
 
 
-class MatchEntryCreateSerializer(serializers.Serializer):
+class MatchPhotoWriteSerializer(serializers.Serializer):
+    url = serializers.URLField(
+        max_length=MatchPhoto._meta.get_field("url").max_length
+    )
+    public_id = serializers.CharField(
+        max_length=MatchPhoto._meta.get_field("public_id").max_length
+    )
+
+
+class MatchGoalWriteSerializer(serializers.Serializer):
+    method = serializers.ChoiceField(choices=MatchGoal.Method.choices)
+    minute = serializers.IntegerField(
+        required=False, allow_null=True, min_value=1, max_value=130
+    )
+
+
+class MatchDetailsWriteFields(serializers.Serializer):
+    """
+    The fields create and update accept alike: the score, the team, where and
+    what kind of match, the player's part in it, photos, the video link and the
+    goal details. All optional HERE: that a played match needs a score, that
+    penalties need a level one, what the plan allows and that the link is https
+    are MatchService's rules.
+
+    A field sent as null or "" clears it, except a switch, which is a bool.
+    """
+
+    team_score = serializers.IntegerField(
+        required=False, allow_null=True, min_value=0, max_value=MAX_SCORE
+    )
+    opponent_score = serializers.IntegerField(
+        required=False, allow_null=True, min_value=0, max_value=MAX_SCORE
+    )
+    decided_on_penalties = serializers.BooleanField(required=False)
+    team_penalties = serializers.IntegerField(
+        required=False, allow_null=True, min_value=0, max_value=MAX_PENALTIES
+    )
+    opponent_penalties = serializers.IntegerField(
+        required=False, allow_null=True, min_value=0, max_value=MAX_PENALTIES
+    )
+
+    team_name = serializers.CharField(
+        required=False, allow_blank=True,
+        max_length=MatchEntry._meta.get_field("team_name").max_length,
+    )
+    venue_type = serializers.ChoiceField(
+        choices=MatchEntry.VenueType.choices, required=False, allow_blank=True
+    )
+    match_format = serializers.ChoiceField(
+        choices=MatchEntry.MatchFormat.choices, required=False
+    )
+    competition_name = serializers.CharField(
+        required=False, allow_blank=True,
+        max_length=MatchEntry._meta.get_field("competition_name").max_length,
+    )
+    venue = serializers.CharField(
+        required=False, allow_blank=True,
+        max_length=MatchEntry._meta.get_field("venue").max_length,
+    )
+
+    appearance = serializers.ChoiceField(
+        choices=MatchEntry.Appearance.choices, required=False, allow_blank=True
+    )
+    is_captain = serializers.BooleanField(required=False)
+    is_player_of_match = serializers.BooleanField(required=False)
+
+    video_url = serializers.CharField(
+        required=False, allow_blank=True,
+        max_length=MatchEntry._meta.get_field("video_url").max_length,
+    )
+    photos = MatchPhotoWriteSerializer(many=True, required=False)
+    goals = MatchGoalWriteSerializer(many=True, required=False)
+
+
+class MatchEntryCreateSerializer(MatchDetailsWriteFields):
     """
     POST body.
 
@@ -194,11 +394,18 @@ class MatchEntryCreateSerializer(serializers.Serializer):
     the quick-add form is that a player can log a match in 30 seconds and fill
     the rest in later, or never.
 
-    Nothing here checks that a scheduled match has no result, that the position
-    belongs to the sport, or that a stat field is one of this sport's active
-    ones. All three need a second model to answer and all three live in
-    ``MatchService``.
+    Nothing here checks that a played match has a score, that a scheduled one
+    has no result, that the position belongs to the sport, or that a stat field
+    is one of this sport's active ones. Those live in ``MatchService``.
+
+    ``client_ref`` is the client's own UUID for this entry: sending the same one
+    again answers 200 with the stored entry. ``timezone`` is an IANA name.
     """
+
+    client_ref = serializers.UUIDField(required=False, allow_null=True)
+    timezone = serializers.CharField(
+        required=False, allow_blank=True, max_length=64
+    )
 
     sport = serializers.UUIDField()
     date = serializers.DateField()
@@ -250,7 +457,7 @@ class MatchEntryCreateSerializer(serializers.Serializer):
     stats = MatchEntryStatWriteSerializer(many=True, required=False)
 
 
-class MatchEntryUpdateSerializer(serializers.Serializer):
+class MatchEntryUpdateSerializer(MatchDetailsWriteFields):
     """
     PATCH body — send only what changes.
 
@@ -262,7 +469,7 @@ class MatchEntryUpdateSerializer(serializers.Serializer):
     only meant to fix a typo in the notes.
 
     The promotion path — a fixture becoming a played match — is just this body
-    carrying ``status``, ``result``, ``minutes_played``, ``self_rating`` and
+    carrying ``status``, the score, ``minutes_played``, ``self_rating`` and
     ``stats`` together. There is no separate endpoint for it, and no second row.
     """
 

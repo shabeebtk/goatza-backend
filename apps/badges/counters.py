@@ -16,12 +16,22 @@ COUNTER is one function and one entry in ``COUNTERS`` below.
     | category_count       | training   | a category key   | yes    | Σ SessionSet.count over sets of that category       |
     | category_made        | training   | a category key   | yes    | Σ SessionSet.made over sets of that category        |
     | programs_completed   | training   | —                | no     | completed ProgramEnrollments (twice = counts twice) |
+    | matches_played       | matches    | —                | yes    | played Match diary entries                          |
+    | match_goals          | matches    | —                | yes    | Σ their Goals stat                                  |
+    | match_assists        | matches    | —                | yes    | Σ their Assists stat                                |
+    | hat_tricks           | matches    | —                | yes    | matches with 3 or more goals                        |
+    | clean_sheets         | matches    | —                | yes    | nothing conceded, as a goalkeeper or defender       |
+    | player_of_match      | matches    | —                | yes    | matches marked player of the match                  |
     | challenge_completed  | challenges | a challenge slug | no     | 1 when they completed that challenge, else 0        |
 
 Every session counter counts only NOT-deleted sessions (a program day
 done by a session deleted later stays done, so programs_completed doesn't
 look at sessions). Each is ONE aggregate query, and answers 0 when there is
 nothing.
+
+The match counters count only PLAYED, not deleted diary entries, and their
+window is the MATCH DATE. What a hat-trick and a clean sheet are is
+``apps/matches/rules.py``, shared with the diary itself.
 
 THE WINDOW. A ``windowable`` counter also takes ``start`` / ``end``: bounds
 on the session's ``local_date`` (the player's own calendar day), both ends
@@ -46,7 +56,7 @@ from collections import namedtuple
 
 from django.db.models import Count, Sum
 
-AREAS = {"training": "Training", "challenges": "Challenges"}
+AREAS = {"training": "Training", "matches": "Matches", "challenges": "Challenges"}
 
 CHALLENGE_COMPLETED = "challenge_completed"
 
@@ -54,6 +64,13 @@ Counter = namedtuple(
     "Counter",
     ["key", "label", "area", "needs_param", "fn", "check_param", "windowable", "many"],
     defaults=(False, None),
+)
+
+
+# What a saved match can move: the diary's own counters and the shared streak.
+MATCH_COUNTERS = (
+    "longest_streak_weeks", "matches_played", "match_goals", "match_assists",
+    "hat_tricks", "clean_sheets", "player_of_match",
 )
 
 
@@ -150,6 +167,58 @@ def _programs_completed(user, param=None, start=None, end=None) -> int:
     ).count()
 
 
+def _live_matches(user, start=None, end=None):
+    from apps.matches.models import MatchEntry
+
+    queryset = MatchEntry.objects.filter(
+        user=user, status=MatchEntry.Status.PLAYED, is_deleted=False,
+    )
+    if start is not None:
+        queryset = queryset.filter(date__gte=start)
+    if end is not None:
+        queryset = queryset.filter(date__lte=end)
+    return queryset
+
+
+def _matches_played(user, param=None, start=None, end=None) -> int:
+    return _live_matches(user, start, end).count()
+
+
+def _match_stat_total(user, name, start, end) -> int:
+    rows = _live_matches(user, start, end).filter(
+        stats__stat_field__name__iexact=name
+    )
+    return int(rows.aggregate(n=Sum("stats__value"))["n"] or 0)
+
+
+def _match_goals(user, param=None, start=None, end=None) -> int:
+    from apps.matches.rules import GOALS_STAT
+
+    return _match_stat_total(user, GOALS_STAT, start, end)
+
+
+def _match_assists(user, param=None, start=None, end=None) -> int:
+    from apps.matches.rules import ASSISTS_STAT
+
+    return _match_stat_total(user, ASSISTS_STAT, start, end)
+
+
+def _hat_tricks(user, param=None, start=None, end=None) -> int:
+    from apps.matches.rules import hat_trick_exists
+
+    return _live_matches(user, start, end).filter(hat_trick_exists()).count()
+
+
+def _clean_sheets(user, param=None, start=None, end=None) -> int:
+    from apps.matches.rules import clean_sheet_q
+
+    return _live_matches(user, start, end).filter(clean_sheet_q()).count()
+
+
+def _player_of_match(user, param=None, start=None, end=None) -> int:
+    return _live_matches(user, start, end).filter(is_player_of_match=True).count()
+
+
 def _challenge_completed(user, param=None, start=None, end=None) -> int:
     from apps.badges.models import ChallengeEntry
 
@@ -218,6 +287,26 @@ COUNTERS = dict([
         _category_made, needs_param=True, check_param=_check_category, windowable=True,
     ),
     _counter("programs_completed", "Programs completed", _programs_completed),
+    _counter(
+        "matches_played", "Matches played", _matches_played, area="matches", windowable=True,
+    ),
+    _counter(
+        "match_goals", "Goals scored in matches", _match_goals, area="matches", windowable=True,
+    ),
+    _counter(
+        "match_assists", "Assists in matches", _match_assists, area="matches", windowable=True,
+    ),
+    _counter(
+        "hat_tricks", "Hat-tricks", _hat_tricks, area="matches", windowable=True,
+    ),
+    _counter(
+        "clean_sheets", "Clean sheets (goalkeepers and defenders)",
+        _clean_sheets, area="matches", windowable=True,
+    ),
+    _counter(
+        "player_of_match", "Player of the match awards",
+        _player_of_match, area="matches", windowable=True,
+    ),
     _counter(
         CHALLENGE_COMPLETED, "Challenge completed (param: challenge slug)",
         _challenge_completed, area="challenges", needs_param=True,

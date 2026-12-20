@@ -4,14 +4,18 @@ from apps.matches.models import (
     MatchDiarySettings,
     MatchEntry,
     MatchEntryStat,
+    MatchGoal,
+    MatchPhoto,
     SportMatchStatField,
 )
+from apps.matches.rules import score_display
 
 
 @admin.register(SportMatchStatField)
 class SportMatchStatFieldAdmin(admin.ModelAdmin):
     list_display = (
         "name",
+        "name_singular",
         "sport",
         "short_label",
         "value_type",
@@ -56,6 +60,16 @@ class MatchEntryStatInline(admin.TabularInline):
     autocomplete_fields = ("stat_field",)
 
 
+class MatchPhotoInline(admin.TabularInline):
+    model = MatchPhoto
+    extra = 0
+
+
+class MatchGoalInline(admin.TabularInline):
+    model = MatchGoal
+    extra = 0
+
+
 @admin.register(MatchEntry)
 class MatchEntryAdmin(admin.ModelAdmin):
     list_display = (
@@ -63,20 +77,28 @@ class MatchEntryAdmin(admin.ModelAdmin):
         "sport",
         "date",
         "status",
+        "score",
         "result",
         "opponent_name",
+        "competition_name",
+        "match_format",
         "is_deleted",
     )
 
     list_filter = (
         "status",
         "match_type",
+        "match_format",
+        "venue_type",
         "sport",
+        "is_player_of_match",
         "is_deleted",
     )
 
     search_fields = (
         "opponent_name",
+        "team_name",
+        "competition_name",
         "user__username",
         "user__email",
     )
@@ -94,12 +116,18 @@ class MatchEntryAdmin(admin.ModelAdmin):
         "career_entry",
     )
 
+    # The two old photo columns mirror the first MatchPhoto, client_ref is the
+    # client's, and the reminder stamp is the job's.
     readonly_fields = (
+        "photo_url",
+        "photo_public_id",
+        "client_ref",
+        "result_reminder_sent_at",
         "created_at",
         "updated_at",
     )
 
-    inlines = [MatchEntryStatInline]
+    inlines = [MatchEntryStatInline, MatchPhotoInline, MatchGoalInline]
 
     list_select_related = (
         "user",
@@ -107,6 +135,10 @@ class MatchEntryAdmin(admin.ModelAdmin):
     )
 
     ordering = ("-date", "-created_at")
+
+    @admin.display(description="Score")
+    def score(self, obj):
+        return score_display(obj) or "—"
 
 
 @admin.register(MatchEntryStat)
@@ -150,6 +182,7 @@ class MatchDiarySettingsAdmin(admin.ModelAdmin):
     list_display = (
         "user",
         "showcase_summary",
+        "showcase_prompt_dismissed_at",
         "current_streak_weeks",
         "longest_streak_weeks",
         "last_logged_at",

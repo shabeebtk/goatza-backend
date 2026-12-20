@@ -165,6 +165,13 @@ def build_notification_url(notification) -> str:
     if ntype in (Notification.Type.TRAINING_REMINDER, Notification.Type.STREAK_AT_RISK):
         return "/training"
 
+    # ── MATCH DIARY (platform-voiced, to the person) ──────────────
+    if ntype == Notification.Type.MATCH_RESULT_REMINDER:
+        # Straight into that fixture's "Add result" sheet. (The diary opens the
+        # match itself when it has been logged since.)
+        match_id = data.get("match_id", "")
+        return f"/matches?log={match_id}" if match_id else "/matches"
+
     # ── BADGES (platform-voiced, to the person, in-app only) ──────
     if ntype == Notification.Type.BADGE_EARNED:
         return "/badges"

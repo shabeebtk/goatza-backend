@@ -1,6 +1,10 @@
 from apps.badges import counters
 from apps.badges.counters import UnknownCounter
+from apps.badges.models import Badge
 from apps.badges.tests.base import BadgesTestBase
+from apps.matches.models import MatchEntry, SportMatchStatField
+from apps.matches.services.match_services import MatchService
+from apps.sports.models import SportPosition
 from apps.streaks.models import ActivityStreak
 from core.actor import Actor
 
@@ -48,15 +52,13 @@ class CounterTests(BadgesTestBase):
     def test_longest_streak_from_matches_alone(self):
         import datetime
 
-        from apps.matches.models import MatchEntry
-        from apps.matches.services.match_services import MatchService
-
         monday = self.today - datetime.timedelta(days=self.today.weekday())
         actor = Actor(actor_type="user", user=self.player)
         for weeks_back in (0, 1, 2):
             MatchService.create_match(
                 actor, sport=self.football.id, date=monday - datetime.timedelta(weeks=weeks_back),
                 result=MatchEntry.Result.WIN, minutes_played=90,
+                team_score=2, opponent_score=1,
             )
         self.assertFalse(self.player.training_sessions.exists())
         self.assertEqual(self.value("longest_streak_weeks"), 3)
@@ -131,3 +133,69 @@ class CounterTests(BadgesTestBase):
             param = "ball_mastery" if counter.needs_param else ""
             with self.assertNumQueries(1):
                 self.value(key, param)
+
+
+class MatchCounterTests(BadgesTestBase):
+    """The Match diary's counters: played and live matches, dated by the match."""
+
+    def setUp(self):
+        super().setUp()
+        self.fields = {
+            name: SportMatchStatField.objects.create(
+                sport=self.football, name=name, value_type="integer"
+            )
+            for name in ("Goals", "Assists")
+        }
+        self.keeper = SportPosition.objects.create(
+            sport=self.football, name="Goalkeeper", group="Goalkeepers"
+        )
+        self.match(goals=3, assists=1, team_score=3)
+        self.match(goals=1, team_score=1, position=self.keeper.id, is_player_of_match=True)
+        self.match(goals=4, team_score=4, user=self.make_player("ravi"))
+        gone = self.match(goals=5, team_score=5)
+        MatchEntry.objects.filter(pk=gone.pk).update(is_deleted=True)
+        MatchService.create_match(
+            Actor(actor_type="user", user=self.player), sport=self.football.id,
+            date=self.today, status="scheduled",
+        )
+
+    def match(self, *, goals=0, assists=0, user=None, date=None, **fields):
+        return MatchService.create_match(
+            Actor(actor_type="user", user=user or self.player),
+            sport=self.football.id, date=date or self.today,
+            **{"opponent_score": 0, **fields},
+            stats=[
+                {"stat_field": self.fields["Goals"].id, "value": goals},
+                {"stat_field": self.fields["Assists"].id, "value": assists},
+            ],
+        )
+
+    def values(self, **window):
+        return {
+            key: counters.value(self.player, key, "", **window)
+            for key in (
+                "matches_played", "match_goals", "match_assists", "hat_tricks",
+                "clean_sheets", "player_of_match",
+            )
+        }
+
+    def test_the_numbers(self):
+        self.assertEqual(self.values(), {
+            "matches_played": 2, "match_goals": 4, "match_assists": 1,
+            "hat_tricks": 1, "clean_sheets": 1, "player_of_match": 1,
+        })
+
+    def test_the_match_badges_are_seeded(self):
+        for key, counter, bronze in (
+            ("matchday", "matches_played", 10),
+            ("goal_getter", "match_goals", 5),
+            ("playmaker", "match_assists", 5),
+            ("hat_trick_hero", "hat_tricks", 1),
+            ("the_wall", "clean_sheets", 5),
+            ("star_player", "player_of_match", 1),
+        ):
+            badge = Badge.objects.get(key=key)
+            self.assertEqual(badge.counter, counter, key)
+            self.assertEqual(
+                badge.tiers.get(tier="bronze").threshold, bronze, key
+            )

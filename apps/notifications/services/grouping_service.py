@@ -18,6 +18,7 @@ from apps.notifications.services.notification_service import (
     promoted_trial_copy,
     squad_copy,
     trial_digest_copy,
+    match_result_reminder_copy,
     training_reminder_copy,
     streak_at_risk_copy,
     badge_earned_copy,
@@ -298,6 +299,10 @@ class NotificationGroupingService:
 
         if notification_type == "streak_at_risk":
             title, body = streak_at_risk_copy(data or {})
+            return f"{title} · {body}"
+
+        if notification_type == "match_result_reminder":
+            title, body = match_result_reminder_copy(data or {})
             return f"{title} · {body}"
 
         if notification_type == "badge_earned":
