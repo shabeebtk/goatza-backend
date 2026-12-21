@@ -7,7 +7,9 @@ the first time it is edited.
 from rest_framework import status
 
 from apps.matches.models import MatchEntry
+from apps.sports.models import Sport
 from apps.matches.services.match_services import (
+    GOALS_AND_ASSISTS_OVER_SCORE,
     GOALS_OVER_SCORE,
     PENALTIES_NEED_A_DRAW,
     SCORE_REQUIRED,
@@ -206,4 +208,127 @@ class GoalsWithinTheScoreTests(ScoreTestCase):
         self.created(
             team_score=2, opponent_score=0,
             stats=self._stat_payload((self.goals, 2)),
+        )
+
+
+class GoalsAndAssistsWithinTheScoreTests(ScoreTestCase):
+    """
+    One player can't score and assist the same goal, so with a sport that has
+    both stats their goals + assists can't beat the team's score.
+    """
+
+    def stats(self, goals=None, assists=None):
+        pairs = []
+        if goals is not None:
+            pairs.append((self.goals, goals))
+        if assists is not None:
+            pairs.append((self.assists, assists))
+        return self._stat_payload(*pairs)
+
+    def stored(self, *, team_score, goals, assists):
+        return self._played(
+            team_score=team_score, opponent_score=1,
+            stats=[
+                {"stat_field": self.goals.id, "value": goals},
+                {"stat_field": self.assists.id, "value": assists},
+            ],
+        )
+
+    def test_goals_and_assists_up_to_the_score_are_saved(self):
+        self.created(team_score=3, opponent_score=1, stats=self.stats(2, 1))
+
+    def test_goals_and_assists_over_the_score_are_refused(self):
+        self.assert_refused(
+            self.create(team_score=3, opponent_score=1, stats=self.stats(2, 2)),
+            GOALS_AND_ASSISTS_OVER_SCORE,
+        )
+        self.assertFalse(MatchEntry.objects.exists())
+
+    def test_too_many_goals_keeps_the_goals_message(self):
+        resp = self.create(team_score=3, opponent_score=1, stats=self.stats(4, 0))
+
+        self.assert_refused(resp, GOALS_OVER_SCORE)
+        self.assertNotIn(GOALS_AND_ASSISTS_OVER_SCORE, resp.data["message"])
+
+    def test_an_assist_in_a_goalless_draw_is_refused(self):
+        self.assert_refused(
+            self.create(team_score=0, opponent_score=0, stats=self.stats(assists=1)),
+            GOALS_AND_ASSISTS_OVER_SCORE,
+        )
+
+    def test_lowering_only_the_score_is_checked_against_the_stored_stats(self):
+        entry = self.stored(team_score=3, goals=2, assists=1)
+
+        self.assert_refused(
+            self._update(entry.id, {"team_score": 2}), GOALS_AND_ASSISTS_OVER_SCORE
+        )
+        entry.refresh_from_db()
+        self.assertEqual(entry.team_score, 3)
+
+    def test_changing_only_the_stats_is_checked_against_the_stored_score(self):
+        entry = self.stored(team_score=3, goals=2, assists=0)
+
+        self.assert_refused(
+            self._update(entry.id, {"stats": self.stats(2, 2)}),
+            GOALS_AND_ASSISTS_OVER_SCORE,
+        )
+        resp = self._update(entry.id, {"stats": self.stats(2, 1)})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+
+    def test_a_sport_without_a_score_has_no_limit(self):
+        self.created(
+            sport=str(self.cricket.id), result="win",
+            stats=self._stat_payload((self.wickets, 5)),
+        )
+
+    def test_a_fixture_has_no_score_and_no_limit(self):
+        fixture = self._fixture()
+
+        # A fixture carries no stats at all; marking it played with stats
+        # inside its new score is fine, and over it is refused.
+        resp = self._update(fixture.id, {
+            "status": "played", "team_score": 1, "opponent_score": 0,
+            "stats": self.stats(1, 0),
+        })
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+
+    def test_a_sport_with_goals_but_no_assists_keeps_only_the_goals_rule(self):
+        hockey = Sport.objects.create(name="Hockey", icon_name="mdi:hockey-sticks")
+        hockey_goals = self._stat_field(hockey, "Goals", "G", order=1, is_primary=True)
+        hockey_saves = self._stat_field(hockey, "Saves", "S", order=2)
+
+        self.created(
+            sport=str(hockey.id), team_score=2, opponent_score=0,
+            stats=self._stat_payload((hockey_goals, 2), (hockey_saves, 9)),
+        )
+        self.assert_refused(
+            self.create(
+                sport=str(hockey.id), team_score=2, opponent_score=0,
+                stats=self._stat_payload((hockey_goals, 3)),
+            ),
+            GOALS_OVER_SCORE,
+        )
+
+    def test_a_retired_assists_stat_does_not_bring_the_rule(self):
+        self.assists.is_active = False
+        self.assists.save(update_fields=["is_active"])
+        entry = MatchEntry.objects.create(
+            user=self.player, sport=self.football, date=self.today,
+            status=MatchEntry.Status.PLAYED, team_score=2, opponent_score=0,
+            result=MatchEntry.Result.WIN,
+        )
+        entry.stats.create(stat_field=self.goals, value=2)
+        entry.stats.create(stat_field=self.assists, value=2)
+
+        resp = self._update(entry.id, {"notes": "Old assists stay"})
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+
+    def test_shootout_goals_do_not_count(self):
+        pens = {"decided_on_penalties": True, "team_penalties": 4, "opponent_penalties": 3}
+
+        self.created(team_score=1, opponent_score=1, stats=self.stats(1, 0), **pens)
+        self.assert_refused(
+            self.create(team_score=1, opponent_score=1, stats=self.stats(1, 1), **pens),
+            GOALS_AND_ASSISTS_OVER_SCORE,
         )

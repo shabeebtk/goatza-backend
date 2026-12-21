@@ -149,7 +149,8 @@ class MatchCounterTests(BadgesTestBase):
         self.keeper = SportPosition.objects.create(
             sport=self.football, name="Goalkeeper", group="Goalkeepers"
         )
-        self.match(goals=3, assists=1, team_score=3)
+        # 4, not 3: three goals and an assist need four team goals.
+        self.match(goals=3, assists=1, team_score=4)
         self.match(goals=1, team_score=1, position=self.keeper.id, is_player_of_match=True)
         self.match(goals=4, team_score=4, user=self.make_player("ravi"))
         gone = self.match(goals=5, team_score=5)

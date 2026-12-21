@@ -45,6 +45,7 @@ from decimal import Decimal, InvalidOperation
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import URLValidator
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_time
 from rest_framework.exceptions import (
@@ -83,6 +84,9 @@ PENALTIES_NEED_A_DRAW = (
     "Penalties only decide a match when the scores are level."
 )
 GOALS_OVER_SCORE = "Your goals can't be more than your team's score."
+GOALS_AND_ASSISTS_OVER_SCORE = (
+    "Your goals and assists together can't be more than your team's score."
+)
 
 
 class MatchService:
@@ -644,17 +648,38 @@ class MatchService:
         )
 
     @staticmethod
-    def _goals_logged(entry, stats) -> int:
-        """The Goals stat after this write (``stats`` None = the stored ones)."""
+    def _stat_logged(entry, stats, name) -> int:
+        """
+        One named stat after this write (``stats`` None = the stored ones), 0
+        when it isn't there. Matched by name, case-insensitively, like rules.
+        """
         if stats is None:
             value = entry.stats.filter(
-                stat_field__name__iexact=rules.GOALS_STAT
+                stat_field__name__iexact=name
             ).values_list("value", flat=True).first()
             return int(value or 0)
         for field, value in stats:
-            if field.name.lower() == rules.GOALS_STAT.lower():
+            if field.name.lower() == name.lower():
                 return int(value)
         return 0
+
+    @staticmethod
+    def _goals_logged(entry, stats) -> int:
+        """The Goals stat after this write (``stats`` None = the stored ones)."""
+        return MatchService._stat_logged(entry, stats, rules.GOALS_STAT)
+
+    @staticmethod
+    def _has_goals_and_assists(sport_id) -> bool:
+        """Does this sport record BOTH an active Goals and an active Assists stat? One query."""
+        names = {
+            name.lower()
+            for name in SportMatchStatField.objects.filter(
+                Q(name__iexact=rules.GOALS_STAT) | Q(name__iexact=rules.ASSISTS_STAT),
+                sport_id=sport_id,
+                is_active=True,
+            ).values_list("name", flat=True)
+        }
+        return {rules.GOALS_STAT.lower(), rules.ASSISTS_STAT.lower()} <= names
 
     @staticmethod
     def _clean_goals(raw) -> list:
@@ -675,10 +700,29 @@ class MatchService:
 
     @staticmethod
     def _check_goals(entry, stats, goals, stored_goals) -> None:
-        """My goals ≤ the team's, and no more goal details than my goals."""
+        """
+        My goals ≤ the team's, my goals + assists ≤ the team's (a sport with
+        both stats), and no more goal details than my goals.
+        """
         logged = MatchService._goals_logged(entry, stats)
         if entry.team_score is not None and logged > entry.team_score:
             raise ValidationError(GOALS_OVER_SCORE)
+
+        # A player can't score AND assist the same goal, and an assist is
+        # always on one of the team's goals, so each team goal gives this
+        # player at most one of the two: goals + assists ≤ the team's score.
+        # Only for a sport that records both stats, where an assist means one
+        # per goal (football). A sport that allows more than one assist per
+        # goal must NOT get this rule. After the goals check, so a goals-only
+        # problem keeps its own sentence. No score (a fixture, cricket) → no
+        # limit. The shootout never counts: team_score is the match's score.
+        if (
+            entry.team_score is not None
+            and MatchService._has_goals_and_assists(entry.sport_id)
+        ):
+            assists = MatchService._stat_logged(entry, stats, rules.ASSISTS_STAT)
+            if logged + assists > entry.team_score:
+                raise ValidationError(GOALS_AND_ASSISTS_OVER_SCORE)
 
         details = len(stored_goals if goals is None else goals)
         if details > logged:
