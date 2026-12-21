@@ -139,7 +139,8 @@ class PromoteFixtureTests(MatchDiaryTestCase):
     def test_one_patch_carries_status_result_minutes_rating_and_stats(self):
         resp = self._update(self.fixture.id, {
             "status": "played",
-            "team_score": 2,
+            # 3, not 2: one goal and two assists need three team goals.
+            "team_score": 3,
             "opponent_score": 1,
             "minutes_played": 85,
             "self_rating": 4,
