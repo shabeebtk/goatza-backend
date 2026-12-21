@@ -371,7 +371,7 @@ class ShowcaseUnchangedTests(InsightsTestCase):
                 "current_streak_weeks", "longest_streak_weeks", "is_owner",
                 "clean_sheets", "hat_tricks", "captain_count",
                 "player_of_match_count", "goals_for", "goals_against",
-                "current_season",
+                "scored_matches", "current_season",
             },
         )
         for key in ("per_stat", "by_month", "previous", "locked"):

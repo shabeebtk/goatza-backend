@@ -128,6 +128,12 @@ def _totals(matches) -> dict:
         "assists": sum(stat_total(row, ASSISTS_STAT) for row in matches),
         "goals_for": sum(row.team_score or 0 for row in matches),
         "goals_against": sum(row.opponent_score or 0 for row in matches),
+        # A match logged before scores existed adds 0 above; this is how many
+        # of the matches those two totals speak for (rules.scored_q, in Python).
+        "scored_matches": sum(
+            row.team_score is not None and row.opponent_score is not None
+            for row in matches
+        ),
         "average_rating": (
             round(sum(ratings) / len(ratings), 2) if ratings else None
         ),

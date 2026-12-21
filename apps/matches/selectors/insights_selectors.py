@@ -53,6 +53,7 @@ from apps.matches.rules import (
     ASSISTS_STAT,
     GOALS_STAT,
     opponent_key_expression,
+    scored_q,
 )
 from apps.sports.models import UserSport
 
@@ -138,7 +139,12 @@ def _ratio(numerator, denominator, scale=1):
 
 
 def _record() -> dict:
-    """Played / W / D / L and the team's goals, for a grouped query."""
+    """
+    Played / W / D / L and the team's goals, for a grouped query.
+
+    Matches logged before scores existed have none and add 0 to the goals, so
+    ``scored_matches`` says how many of the matches those totals speak for.
+    """
     return {
         "matches": Count("id"),
         "wins": Count("id", filter=Q(result=MatchEntry.Result.WIN)),
@@ -146,11 +152,13 @@ def _record() -> dict:
         "losses": Count("id", filter=Q(result=MatchEntry.Result.LOSS)),
         "goals_for": Coalesce(Sum("team_score"), 0),
         "goals_against": Coalesce(Sum("opponent_score"), 0),
+        "scored_matches": Count("id", filter=scored_q()),
     }
 
 
 _RECORD_KEYS = (
     "matches", "wins", "draws", "losses", "goals_for", "goals_against",
+    "scored_matches",
 )
 
 

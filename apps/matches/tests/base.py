@@ -206,6 +206,23 @@ class MatchDiaryTestCase(APITestCase):
             payload.update(SCORES.get(payload["result"], {}))
         return MatchService.create_match(actor or self.actor, **payload)
 
+    def _unscored(self, user=None, **fields):
+        """
+        A played match from before scores existed. Straight to the table,
+        because the service will not write one any more.
+        """
+        return MatchEntry.objects.create(**{
+            "user": user or self.player, "sport": self.football,
+            "status": MatchEntry.Status.PLAYED, "date": self.today,
+            "result": MatchEntry.Result.WIN, **fields,
+        })
+
+    def assert_score_total(self, row, *, scored, matches, goals=(3, 1)):
+        """The goals are the scored matches' alone, and the row says how many."""
+        self.assertEqual((row["goals_for"], row["goals_against"]), goals)
+        self.assertEqual(row["scored_matches"], scored)
+        self.assertEqual(row.get("matches", row.get("total_matches")), matches)
+
     def _fixture(self, actor=None, **overrides):
         """A scheduled fixture, straight through the service."""
         payload = {

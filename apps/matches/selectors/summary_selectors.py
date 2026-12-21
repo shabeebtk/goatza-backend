@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.matches.models import MatchDiarySettings, MatchEntry, MatchEntryStat
-from apps.matches.rules import clean_sheet_q, hat_trick_exists
+from apps.matches.rules import clean_sheet_q, hat_trick_exists, scored_q
 
 # How many matches the form chart shows.
 FORM_LENGTH = 10
@@ -135,6 +135,8 @@ def highlight_counts() -> dict:
         "player_of_match_count": Count("id", filter=Q(is_player_of_match=True)),
         "goals_for": Coalesce(Sum("team_score"), 0),
         "goals_against": Coalesce(Sum("opponent_score"), 0),
+        # How many of the matches those two totals speak for.
+        "scored_matches": Count("id", filter=scored_q()),
     }
 
 
@@ -151,6 +153,7 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
           "clean_sheets", "hat_tricks", "captain_count",
           "player_of_match_count",
           "goals_for", "goals_against",   # the TEAM's, from the scores
+          "scored_matches",       # how many matches HAVE a score
           "current_season",       # 2026, today's season, whatever `year` is
           "form": [...],          # last 10 ratings, OLDEST FIRST, nulls kept
           "stats": [ {...}, ... ] # one row per stat actually logged
@@ -192,6 +195,7 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
             "player_of_match_count": 0,
             "goals_for": 0,
             "goals_against": 0,
+            "scored_matches": 0,
             "current_season": current_season(),
             "form": [],
             "stats": [],
@@ -264,6 +268,7 @@ def match_summary(user, *, year=None, sport_id=None) -> dict:
         "player_of_match_count": totals["player_of_match_count"],
         "goals_for": totals["goals_for"],
         "goals_against": totals["goals_against"],
+        "scored_matches": totals["scored_matches"],
         "current_season": current_season(),
         "form": list(reversed(recent_ratings)),
         "stats": [
