@@ -6,6 +6,7 @@ by hand, like ``test_insights``.
 
 from datetime import date
 
+from apps.matches.models import MatchEntry
 from apps.matches.services.match_services import MatchService
 from apps.matches.tests.test_insights import InsightsTestCase
 
@@ -99,3 +100,65 @@ class SectionTests(InsightsTestCase):
             "goals_by_method",
         ):
             self.assertTrue(data[section], section)
+
+
+class ScoredMatchesTests(InsightsTestCase):
+    """Matches from before scores existed add nothing, and the rows say so."""
+
+    def setUp(self):
+        super().setUp()
+        where = {
+            "opponent_name": "Old Boys", "venue_type": "home",
+            "match_format": "five",
+        }
+        self.scored = self._played(
+            date=date(self.S, 8, 1), team_score=3, opponent_score=1, **where
+        )
+        for day in (2, 3):
+            self._unscored(date=date(self.S, 8, day), **where)
+
+    def rows(self):
+        data = self.data(season=self.S)
+        return {
+            "head_to_head": next(
+                row for row in data["head_to_head"]
+                if row["opponent_name"] == "Old Boys"
+            ),
+            "by_format": next(
+                row for row in data["by_format"] if row["match_format"] == "five"
+            ),
+            "by_venue_type": next(
+                row for row in data["by_venue_type"] if row["venue_type"] == "home"
+            ),
+        }
+
+    def test_one_of_three_has_a_score(self):
+        for name, row in self.rows().items():
+            with self.subTest(name):
+                self.assert_score_total(row, scored=1, matches=3)
+
+    def test_all_of_them(self):
+        MatchEntry.objects.filter(
+            opponent_name="Old Boys", team_score=None
+        ).update(team_score=0, opponent_score=0)
+        for name, row in self.rows().items():
+            with self.subTest(name):
+                self.assert_score_total(row, scored=3, matches=3)
+
+    def test_none_of_them(self):
+        MatchEntry.objects.filter(id=self.scored.id).update(
+            team_score=None, opponent_score=None
+        )
+        for name, row in self.rows().items():
+            with self.subTest(name):
+                self.assert_score_total(row, scored=0, matches=3, goals=(0, 0))
+
+    def test_each_season_compared_counts_its_own(self):
+        compare = self.data(season=self.S)["season_compare"]
+        # m1, m2, m3 and the 3–1; the two old ones have none.
+        self.assertEqual(
+            (compare["this"]["matches"], compare["this"]["scored_matches"]), (6, 4)
+        )
+        self.assertEqual(
+            (compare["last"]["matches"], compare["last"]["scored_matches"]), (2, 2)
+        )

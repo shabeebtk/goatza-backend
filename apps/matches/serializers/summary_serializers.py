@@ -67,6 +67,7 @@ class MatchSummarySerializer(serializers.Serializer):
     player_of_match_count = serializers.IntegerField()
     goals_for = serializers.IntegerField()
     goals_against = serializers.IntegerField()
+    scored_matches = serializers.IntegerField()
     current_season = serializers.IntegerField()
     form = serializers.ListField(
         child=serializers.IntegerField(allow_null=True)

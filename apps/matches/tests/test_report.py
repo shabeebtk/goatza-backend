@@ -11,6 +11,7 @@ from rest_framework import status
 
 from apps.billing.catalog import FeatureKey
 from apps.billing.tests.base import PlansMixin
+from apps.matches.models import MatchEntry
 from apps.matches.tests.base import MatchDiaryTestCase
 
 REPORT_URL = "/matches/report"
@@ -187,3 +188,62 @@ class CardTests(ReportTestCase):
         empty = self.get(SEASON_CARD_URL, season=2001).data["data"]
         self.assertEqual(empty["totals"]["matches"], 0)
         self.assertIsNone(empty["best_match"])
+
+
+class ScoredMatchesTests(ReportTestCase):
+    """The totals and each month say how many matches their goals speak for."""
+
+    def setUp(self):
+        super().setUp()
+        self.Y = self.today.year - 2
+        self.scored = self._played(
+            date=date(self.Y, 4, 1), team_score=3, opponent_score=1
+        )
+        for day in (2, 3):
+            self._unscored(date=date(self.Y, 4, day))
+
+    def groups(self):
+        data = self.get(REPORT_URL, season=self.Y).data["data"]
+        self.assertEqual(len(data["by_month"]), 1)
+        card = self.get(SEASON_CARD_URL, season=self.Y).data["data"]
+        return {
+            "totals": data["totals"],
+            "by_month": data["by_month"][0],
+            "season card": card["totals"],
+        }
+
+    def test_one_of_three_has_a_score(self):
+        for name, row in self.groups().items():
+            with self.subTest(name):
+                self.assert_score_total(row, scored=1, matches=3)
+
+    def test_all_of_them(self):
+        MatchEntry.objects.filter(status="played", team_score=None).update(
+            team_score=0, opponent_score=0
+        )
+        for name, row in self.groups().items():
+            with self.subTest(name):
+                self.assert_score_total(row, scored=3, matches=3)
+
+    def test_none_of_them(self):
+        MatchEntry.objects.filter(id=self.scored.id).update(
+            team_score=None, opponent_score=None
+        )
+        for name, row in self.groups().items():
+            with self.subTest(name):
+                self.assert_score_total(row, scored=0, matches=3, goals=(0, 0))
+
+    def test_the_csv_has_the_columns_it_always_had(self):
+        resp, rows = self.rows(season=self.Y)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(
+            resp.content.decode("utf-8").lstrip("\ufeff").splitlines()[0].split(","),
+            [
+                "Date", "Kick-off", "Sport", "Team", "Opponent", "Result",
+                "Team score", "Opponent score", "Decided on penalties",
+                "Team penalties", "Opponent penalties", "Match type",
+                "Competition", "Format", "Home / Away", "Venue", "Position",
+                "Started / Came on", "Minutes", "Captain", "Player of the match",
+                "Rating", "Goal details", "Video link", "Photos", "Notes",
+            ],
+        )

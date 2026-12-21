@@ -303,3 +303,34 @@ class SoftDeletedEntriesAreExcludedTests(MatchDiaryTestCase):
         """
         self.assertTrue(self.removed.stats.exists())
         self.assertEqual(MatchEntry.objects.count(), 2)
+
+
+class ScoredMatchesTests(MatchDiaryTestCase):
+    """goals_for / goals_against speak for ``scored_matches`` matches only."""
+
+    def setUp(self):
+        super().setUp()
+        self.scored = self._played(team_score=3, opponent_score=1)
+        self._unscored()
+        self._unscored()
+
+    def test_one_of_three_has_a_score(self):
+        self.assert_score_total(self._summary().data["data"], scored=1, matches=3)
+
+    def test_all_of_them(self):
+        MatchEntry.objects.filter(status="played", team_score=None).update(
+            team_score=0, opponent_score=0
+        )
+        self.assert_score_total(self._summary().data["data"], scored=3, matches=3)
+
+    def test_none_of_them(self):
+        MatchEntry.objects.filter(id=self.scored.id).delete()
+        self.assert_score_total(
+            self._summary().data["data"], scored=0, matches=2, goals=(0, 0)
+        )
+
+    def test_no_matches_at_all(self):
+        self.assert_score_total(
+            self._summary(user=self.other).data["data"],
+            scored=0, matches=0, goals=(0, 0),
+        )

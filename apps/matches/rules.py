@@ -130,6 +130,11 @@ def clean_sheet_q() -> Q:
     )
 
 
+def scored_q() -> Q:
+    """A match that HAS a score: one logged before scores existed has none."""
+    return Q(team_score__isnull=False, opponent_score__isnull=False)
+
+
 def hat_trick_exists():
     """Exists() over a MatchEntry queryset: 3 or more in the Goals stat."""
     from apps.matches.models import MatchEntryStat
