@@ -1372,17 +1372,24 @@ class NotificationService:
         return notification
 
     @staticmethod
-    def badge_earned(user, *, badge_key, name, tier, icon):
+    def badge_earned(user, *, badge_key, name, tier, icon, group_key=""):
         """
         A badge tier the player just earned (apps/badges, after commit). NO
         ACTOR: Goatza is speaking. IN-APP ONLY: no _dispatch, no push (the
         session screen shows it already; the list is the record). One per
         (player, badge, tier): the dedup key, so a re-evaluation is a no-op.
+
+        ``group_key``: BadgeService passes one per evaluation run
+        (``badges:<user>:<run>``), so the badges one save moved become ONE list
+        row ("You earned 3 badges · …"). It is NOT the dedup: the dedup key
+        above still decides whether a row is written at all. Blank (the
+        default) keeps a lone row, as for any caller that doesn't group.
         """
         return NotificationService._create_once(
             f"badge_earned:{user.id}:{badge_key}:{tier}",
             type=Notification.Type.BADGE_EARNED,
             data={"badge_key": badge_key, "name": name, "tier": tier, "icon": icon},
+            group_key=group_key,
             **NotificationService._recipient_kwargs(recipient_user=user),
         )
 

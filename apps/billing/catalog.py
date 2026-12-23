@@ -45,6 +45,9 @@ class FeatureKey(models.TextChoices):
     PERSON_MATCH_CARD_DESIGNS = (
         "person.match_card_designs", "Match share card designs"
     )
+    PERSON_PLAYER_CARD_DESIGNS = (
+        "person.player_card_designs", "Player card designs"
+    )
     PERSON_MATCH_REPORT = "person.match_report", "Season report & export"
     PERSON_TRAINING_ROUTINES = (
         "person.training_routines", "Custom training routines"
@@ -164,6 +167,13 @@ FEATURES = {
             K.PERSON_MATCH_CARD_DESIGNS, "Match share card designs",
             default=True, free=False, pro=True,
             free_display="Classic", pro_display="4 designs",
+        ),
+        # The player card (GET /matches/card/player). Free keeps Ultimate, so
+        # every player has a card to share; Pro is the other four looks.
+        _switch(
+            K.PERSON_PLAYER_CARD_DESIGNS, "Player card designs",
+            default=True, free=False, pro=True,
+            free_display="Ultimate", pro_display="5 designs",
         ),
         _switch(
             K.PERSON_MATCH_REPORT, "Season report & export",

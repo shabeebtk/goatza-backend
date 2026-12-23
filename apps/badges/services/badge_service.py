@@ -22,7 +22,8 @@ THE RULES.
     back would police nothing.
 
 ``evaluate`` answers the badges that moved, one entry each at the highest
-tier reached; ``notify`` sends each as an in-app notification after commit.
+tier reached; ``notify`` sends each as an in-app notification after commit,
+one group key per run, so the list shows them as one row.
 ``evaluate_safely`` is what every hook calls: a badge bug never breaks the
 save that triggered it.
 
@@ -31,6 +32,7 @@ The two writes a player makes: ``mark_seen`` (the celebration was shown) and
 """
 
 import logging
+from uuid import uuid4
 
 from django.db import transaction
 from django.utils import timezone
@@ -185,13 +187,21 @@ class BadgeService:
 
     @staticmethod
     def _notify(user_id, entries):
-        """One in-app notification per moved badge. Never raises (it runs after commit)."""
+        """
+        One in-app notification per moved badge, all sharing ONE group key for
+        this run, so the list shows the badges one save moved as a single row
+        ("You earned 3 badges · …") and badges earned at different times stay
+        separate rows. A fresh uuid, not a timestamp: two runs for the same
+        player in the same millisecond (the nightly catch-up racing a save)
+        must not merge. Never raises (it runs after commit).
+        """
         from apps.accounts.models import User
         from apps.notifications.services.notification_service import NotificationService
 
         user = User.objects.filter(id=user_id).first()
         if user is None:
             return
+        group_key = f"badges:{user.id}:{uuid4().hex}"
         for entry in entries:
             try:
                 NotificationService.badge_earned(
@@ -200,6 +210,7 @@ class BadgeService:
                     name=entry["name"],
                     tier=entry["tier"],
                     icon=entry["icon"],
+                    group_key=group_key,
                 )
             except Exception:
                 logger.exception(

@@ -41,6 +41,7 @@ from apps.matches.selectors.match_selectors import (
     owned_match,
     upcoming_matches,
 )
+from apps.matches.selectors.player_card_selectors import player_card
 from apps.matches.selectors.report_selectors import (
     export_rows,
     match_card,
@@ -716,6 +717,33 @@ class SeasonCardAPIView(_OwnerReadAPIView):
             success=True,
             data=season_card(
                 user, _parse_report_season(request), _parse_sport_id(request)
+            ),
+        )
+
+
+class PlayerCardAPIView(_OwnerReadAPIView):
+    """
+    GET /matches/card/player ?season=YYYY &sport_id= &milestone=<id> — the
+    player card's numbers (``player_card_selectors.player_card``), the
+    caller's own and nobody else's: there is no username to ask for.
+
+    ``?season`` is parsed as the season card's. ``?milestone`` picks the
+    moment the Milestone look shows; one this season doesn't have is not an
+    error, the newest is shown instead (the sheet may hold an id from before a
+    match was edited).
+    """
+
+    def read(self, request, user):
+        milestone = (request.query_params.get("milestone") or "").strip()
+        return response_data(
+            success=True,
+            data=player_card(
+                user,
+                _parse_report_season(request),
+                _parse_sport_id(request),
+                # An id is "match:<uuid>:hat_trick" at most; anything longer
+                # is not one of ours.
+                milestone=milestone if 0 < len(milestone) <= 64 else None,
             ),
         )
 

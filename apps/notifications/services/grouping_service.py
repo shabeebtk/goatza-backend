@@ -41,6 +41,20 @@ def _squad_request_others(items) -> int:
     return max(0, len(players) - 1)
 
 
+def _badge_group_text(items) -> str:
+    """
+    The list line for SEVERAL badge_earned rows (one evaluation run's
+    group_key), newest first: "You earned 2 badges · Committed · Silver, First
+    match · Bronze", and from 3 on "… and 3 more". Each "{name} · {Tier}" is
+    badge_earned_copy's body, so the grouped line and the single one ("Badge
+    earned · Committed · Silver") can't drift apart.
+    """
+    bodies = [badge_earned_copy(n.data or {})[1] for n in items]
+    line = f"You earned {len(items)} badges · {', '.join(bodies[:2])}"
+    more = len(items) - 2
+    return f"{line} and {more} more" if more > 0 else line
+
+
 class NotificationGroupingService:
 
     @staticmethod
@@ -168,7 +182,16 @@ class NotificationGroupingService:
             total_count=total_count,
             publication_target=primary.data.get("target"),
             data=primary.data,
+            items=items,
         )
+
+        # The primary row's payload, copied: the count below is for this
+        # response only and must never be written back onto the model.
+        data = dict(primary.data or {})
+        if primary.type == "badge_earned":
+            # How many badges the row stands for, so the app can put a count
+            # on the tile. `icon` stays the primary's: the newest badge.
+            data["badge_count"] = total_count
 
         # ----------------------------------------
         # POST DATA
@@ -229,7 +252,7 @@ class NotificationGroupingService:
             # on here — career_add_prompt's `application_id` is the reason this
             # exists: without it the in-app prompt has no way to call
             # /careers/from-application/<id>.
-            "data": primary.data or {}
+            "data": data
         }
 
     # ----------------------------------------
@@ -238,7 +261,8 @@ class NotificationGroupingService:
     def _build_text(
         notification_type, actors, others_count,
         recruitment_title=None, to_status=None, shared_kind=None,
-        entry_title=None, total_count=1, publication_target=None, data=None
+        entry_title=None, total_count=1, publication_target=None, data=None,
+        items=None
     ):
         names = [a["name"] for a in actors if a]
 
@@ -306,7 +330,11 @@ class NotificationGroupingService:
             return f"{title} · {body}"
 
         if notification_type == "badge_earned":
-            # Platform-voiced: "Badge earned · Committed · Silver".
+            # Platform-voiced: "Badge earned · Committed · Silver", or for one
+            # run's group "You earned 3 badges · … and 1 more" (needs every
+            # item, newest first; without them it is the single line).
+            if items and len(items) > 1:
+                return _badge_group_text(items)
             title, body = badge_earned_copy(data or {})
             return f"{title} · {body}"
 

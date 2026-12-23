@@ -24,3 +24,6 @@ email_previews/
 
 # Local design-tool cache (holds machine paths)
 .impeccable/
+
+
+create-zip.bat
