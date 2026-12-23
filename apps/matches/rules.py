@@ -84,7 +84,8 @@ def team_display(entry) -> str:
 # Highlights
 # ---------------------------------------------------------------------------
 
-def _keeps_clean_sheets(position) -> bool:
+def keeps_clean_sheets(position) -> bool:
+    """A Goalkeeper or a Defender (by the position's group, else its name): a clean sheet is theirs."""
     if position is None:
         return False
     if position.group:
@@ -111,7 +112,7 @@ def highlights_of(entry) -> list:
         found.append(HAT_TRICK)
     if entry.is_player_of_match:
         found.append(PLAYER_OF_MATCH)
-    if entry.opponent_score == 0 and _keeps_clean_sheets(entry.position):
+    if entry.opponent_score == 0 and keeps_clean_sheets(entry.position):
         found.append(CLEAN_SHEET)
     if entry.is_captain:
         found.append(CAPTAIN)

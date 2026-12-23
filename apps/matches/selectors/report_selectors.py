@@ -65,25 +65,33 @@ def _season_matches(user, season=None, sport_id=None) -> list:
     return list(with_entry_joins(rows).order_by("date", "created_at"))
 
 
-def _position_name(user, sport_id=None):
-    """Their primary position (in that sport when given), else None."""
-    rows = UserSportPosition.objects.filter(user=user)
+def primary_position(user, sport_id=None):
+    """Their primary position (in that sport when given) as a row, else None."""
+    rows = UserSportPosition.objects.filter(user=user).select_related("position")
     if sport_id:
         rows = rows.filter(sport_id=sport_id)
-    return (
-        rows.order_by("-is_primary")
-        .values_list("position__name", flat=True)
-        .first()
-    )
+    row = rows.order_by("-is_primary").first()
+    return row.position if row is not None else None
 
 
-def player_block(user, sport_id=None) -> dict:
+# "Not given", which is not the same as "they have no position" (None).
+_LOOK_UP = object()
+
+
+def player_block(user, sport_id=None, position=_LOOK_UP) -> dict:
+    """
+    Who the card is of. ``position`` is what ``primary_position`` answered
+    when the caller already asked it (the player card needs the row itself,
+    and None is a real answer); else it is looked up here.
+    """
     profile = getattr(user, "profile", None)
+    if position is _LOOK_UP:
+        position = primary_position(user, sport_id)
     return {
         "name": profile.name if profile else (user.username or ""),
         "username": user.username,
         "photo_url": (profile.profile_photo or None) if profile else None,
-        "position": _position_name(user, sport_id),
+        "position": position.name if position is not None else None,
     }
 
 

@@ -11,6 +11,7 @@ from apps.matches.views.match_views import (
     MatchReportAPIView,
     MatchStatFieldsAPIView,
     MatchSummaryAPIView,
+    PlayerCardAPIView,
     SeasonCardAPIView,
     ShowcaseMatchSummaryAPIView,
     UpcomingMatchesAPIView,
@@ -50,6 +51,9 @@ urlpatterns = [
     path('export.csv', MatchExportAPIView.as_view()),
     # The share cards' numbers; the images are drawn by the frontend.
     path('card/season', SeasonCardAPIView.as_view()),
+    # The player card (five looks; Pro: person.player_card_designs, Free
+    # keeps Ultimate). The caller's own: no username in the path.
+    path('card/player', PlayerCardAPIView.as_view()),
 
     path('<uuid:match_id>/update', UpdateMatchAPIView.as_view()),
     path('<uuid:match_id>/card', MatchCardAPIView.as_view()),
