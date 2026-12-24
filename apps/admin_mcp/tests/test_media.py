@@ -6,6 +6,7 @@ MagicMock; the network is the two calls ``_resolve_host`` and ``_http_get``.
 """
 
 import io
+import json
 import uuid
 from unittest.mock import MagicMock, patch
 
@@ -18,6 +19,7 @@ from apps.admin_mcp.engine.media import (
     attach_to_exercise,
     attach_to_recruitment,
     prepare_recruitment_media,
+    set_exercise_animation,
 )
 from apps.admin_mcp.engine.script import EngineRefusal, execute_script, run_in_engine
 from apps.admin_mcp.models import InboxItem
@@ -393,6 +395,48 @@ class ExerciseMediaTests(MediaTestCase):
         for attach, message in cases:
             with self.subTest(message):
                 result = self.engine(lambda ctx, attach=attach: attach())
+                self.assertEqual(result["status"], "error")
+                self.assertIn(message, result["error"])
+        self.assertFalse(self.exercise.media.exists())
+
+    def test_an_animation_takes_its_data_and_a_poster_and_starts_switched_off(self):
+        from apps.training.management.commands.seed_drill_animations import DATA
+
+        data = json.loads(DATA.read_text(encoding="utf-8"))["toe-taps"]
+        first, second = make_inbox_item(), make_inbox_item()
+
+        result = self.engine(
+            lambda ctx: str(set_exercise_animation(self.exercise, data, poster=first.short_id).pk), commit=True)
+
+        self.assertEqual(result["status"], "ok", result)
+        row = self.exercise.media.get()
+        self.assertEqual((row.kind, row.label, row.is_active, row.animation), ("animation", "3D", False, data))
+        self.assertEqual((row.file_key, row.file_url), ("", ""))
+        self.assertTrue(row.poster_key.startswith(f"training/exercises/{self.exercise.pk}/"), row.poster_key)
+        old = row.poster_key
+        self.task_storage.reset_mock()
+
+        self.engine(lambda ctx: set_exercise_animation(self.exercise, poster=second.short_id, is_active=True) and None,
+                    commit=True)
+
+        row.refresh_from_db()
+        self.assertEqual((self.exercise.media.count(), row.is_active, row.animation), (1, True, data))
+        self.assertNotEqual(row.poster_key, old)
+        self.assertEqual(self.deleted_after_commit(), sorted([old, second.key, second.thumbnail_key]))
+
+    def test_the_animation_rules_hold(self):
+        custom = type(self.exercise).objects.get(pk=self.exercise.pk)
+        custom.owner_id = self.ops.pk
+        video = make_inbox_item(kind="video")
+        cases = [
+            (lambda: set_exercise_animation(self.exercise), "pass its data"),
+            (lambda: set_exercise_animation(self.exercise, {"v": 1}), "loop must be"),
+            (lambda: set_exercise_animation(custom, {"v": 1}), "library exercise"),
+            (lambda: set_exercise_animation(self.exercise, {"v": 1}, poster=video.short_id), "wrong file type"),
+        ]
+        for attempt, message in cases:
+            with self.subTest(message):
+                result = self.engine(lambda ctx, attempt=attempt: attempt())
                 self.assertEqual(result["status"], "error")
                 self.assertIn(message, result["error"])
         self.assertFalse(self.exercise.media.exists())

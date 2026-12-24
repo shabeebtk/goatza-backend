@@ -468,6 +468,60 @@ def attach_to_exercise(exercise, inbox_id, *, label="", media=None):
     return row
 
 
+def set_exercise_animation(exercise, data=None, *, poster=None, label="", is_active=None):
+    """
+    A LIBRARY exercise's 3D animation: one row per label ("3D" when none is
+    given), created or updated in place. ``data`` is the movement data
+    (``apps/training/animation.py``; the model checks it), left out = kept.
+    ``poster`` is an inbox image (JPEG/PNG/WebP ≤ 2 MB), left out = kept; the
+    poster it replaces is deleted after commit. A new row starts switched OFF
+    unless ``is_active=True``. Returns the row.
+    """
+    from apps.training.models import ExerciseMedia
+    from apps.training.services.media_service import POSTER, RULES
+    from shared.tasks import delete_keys
+    from utils.background_jobs import enqueue
+
+    ctx = _context()
+    if exercise.owner_id is not None:
+        raise MediaError("Only a library exercise takes a 3D animation.")
+    kind = ExerciseMedia.Kind.ANIMATION
+    label = label or ExerciseMedia.ANIMATION_LABEL
+    row = exercise.media.filter(kind=kind, label=label).first()
+    if row is None:
+        if data is None:
+            raise MediaError(f"This exercise has no animation called {label} yet: pass its data.")
+        last = exercise.media.order_by("-order").values_list("order", flat=True).first()
+        row = ExerciseMedia(exercise=exercise, kind=kind, label=label, is_active=False,
+                            order=0 if last is None else last + 1)
+    if data is not None:
+        row.animation = data
+    if is_active is not None:
+        row.is_active = is_active
+
+    item, old_key = None, row.poster_key
+    if poster is not None:
+        item = find_inbox_item(poster)
+        types, max_bytes, words = RULES[(kind, POSTER)]
+        extension = types.get(item.content_type)
+        if item.kind != "image" or extension is None:
+            raise MediaError(f"Inbox item {item.short_id}: wrong file type: {words}.")
+        if item.size_bytes > max_bytes:
+            raise MediaError(f"Inbox item {item.short_id} is too big: the limit is {max_bytes // MB} MB.")
+        key = paths.training_media_key(exercise.pk, extension)
+        _copy(ctx, item.key, key, size_bytes=item.size_bytes, content_type=item.content_type)
+        row.poster_key = key
+        row.poster_url = public_url_for(key)
+        row.width = item.width
+        row.height = item.height
+    row.save()
+    if item is not None:
+        if old_key:
+            enqueue(delete_keys, ([old_key],))
+        _mark_used([item], used_for_type="exercise", used_for_id=exercise.pk, label=exercise.name)
+    return row
+
+
 # ---------------------------------------------------------------------------
 # The script global
 # ---------------------------------------------------------------------------
@@ -485,12 +539,15 @@ class MediaHelpers:
     def attach_to_exercise(self, exercise, inbox_id, *, label="", media=None):
         return attach_to_exercise(exercise, inbox_id, label=label, media=media)
 
+    def set_exercise_animation(self, exercise, data=None, *, poster=None, label="", is_active=None):
+        return set_exercise_animation(exercise, data, poster=poster, label=label, is_active=is_active)
+
     def inbox_item(self, ref):
         """The unused InboxItem ``ref`` names (full id or short_id)."""
         return find_inbox_item(ref, lock=False)
 
     def __repr__(self):
-        return "<media: attach_to_recruitment, attach_to_exercise, inbox_item>"
+        return "<media: attach_to_recruitment, attach_to_exercise, set_exercise_animation, inbox_item>"
 
 
 GLOBAL_FACTORIES["media"] = MediaHelpers

@@ -158,7 +158,7 @@ def visible_exercise(user, exercise_id):
     the same not_found.
     """
     exercise = (
-        exercise_queryset()
+        exercise_queryset(with_animation=True)
         .select_related("easier", "harder")
         .prefetch_related("positions")
         .filter(visible_exercises_q(user), id=exercise_id)

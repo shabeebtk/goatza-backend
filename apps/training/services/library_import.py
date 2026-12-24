@@ -172,8 +172,10 @@ class LibraryImporter:
 
         media = row.get("media") or []
         for item in media:
-            if item.get("kind") != ExerciseMedia.Kind.YOUTUBE:
-                raise RowError("only YouTube media can be imported; upload files in the admin")
+            if item.get("kind") not in (ExerciseMedia.Kind.YOUTUBE, ExerciseMedia.Kind.ANIMATION):
+                raise RowError(
+                    "only YouTube clips and 3D animations can be imported; upload files in the admin"
+                )
 
         exercise = Exercise.objects.filter(owner__isnull=True, slug=slug).first()
         created = exercise is None
@@ -205,7 +207,10 @@ class LibraryImporter:
         exercise.positions.set(positions)
 
         for order, item in enumerate(media):
-            self._youtube(exercise, item, order)
+            if item["kind"] == ExerciseMedia.Kind.ANIMATION:
+                self._animation(exercise, item, order)
+            else:
+                self._youtube(exercise, item, order)
 
         self.links.append((exercise, row.get("easier"), row.get("harder")))
         return created
@@ -223,6 +228,19 @@ class LibraryImporter:
         media.credit = item.get("credit", "") or ""
         media.source_url = item.get("source_url", "") or ""
         media.order = item.get("order", order)
+        media.save()
+
+    def _animation(self, exercise, item, order):
+        """One 3D animation per label, updated in place; its poster and its on/off switch are kept."""
+        label = item.get("label") or ExerciseMedia.ANIMATION_LABEL
+        media = ExerciseMedia.objects.filter(
+            exercise=exercise, kind=ExerciseMedia.Kind.ANIMATION, label=label
+        ).first() or ExerciseMedia(
+            exercise=exercise, kind=ExerciseMedia.Kind.ANIMATION, label=label,
+        )
+        media.animation = item.get("animation")
+        media.order = item.get("order", order)
+        media.is_active = item.get("is_active", media.is_active)
         media.save()
 
     def _link_variants(self):

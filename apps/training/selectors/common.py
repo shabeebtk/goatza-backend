@@ -139,19 +139,31 @@ def loggable_exercises_q(user):
     return Q(owner__isnull=True) | Q(owner=user)
 
 
-def active_media_prefetch(prefix=""):
+def _active_media_rows(with_animation=False):
+    """
+    The media a player sees, in order. The movement data of a 3D animation
+    (up to 32 KB) is deferred unless asked for: lists only need its poster.
+    """
+    queryset = ExerciseMedia.objects.filter(is_active=True).order_by("order", "created_at")
+    return queryset if with_animation else queryset.defer("animation")
+
+
+def active_media_prefetch(prefix="", *, with_animation=False):
     return Prefetch(
         f"{prefix}media",
-        queryset=ExerciseMedia.objects.filter(is_active=True).order_by("order", "created_at"),
+        queryset=_active_media_rows(with_animation),
         to_attr="active_media",
     )
 
 
-def exercise_queryset():
+def exercise_queryset(*, with_animation=False):
+    """``with_animation=True`` for a detail only (see ``_active_media_rows``)."""
     return (
         Exercise.objects
         .select_related("category")
-        .prefetch_related("sports", "equipment", active_media_prefetch())
+        .prefetch_related(
+            "sports", "equipment", active_media_prefetch(with_animation=with_animation),
+        )
     )
 
 
@@ -166,7 +178,7 @@ def routine_items_prefetch(prefix=""):
                 "exercise__equipment",
                 Prefetch(
                     "exercise__media",
-                    queryset=ExerciseMedia.objects.filter(is_active=True).order_by("order", "created_at"),
+                    queryset=_active_media_rows(),
                     to_attr="active_media",
                 ),
             )
@@ -185,7 +197,7 @@ def session_exercises_prefetch(with_sets=False):
                 Prefetch("sets", queryset=SessionSet.objects.order_by("order")),
                 Prefetch(
                     "exercise__media",
-                    queryset=ExerciseMedia.objects.filter(is_active=True).order_by("order", "created_at"),
+                    queryset=_active_media_rows(),
                     to_attr="active_media",
                 ),
             )

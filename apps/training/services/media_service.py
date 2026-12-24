@@ -40,6 +40,7 @@ RULES = {
     ("video", FILE): (VIDEO_TYPES, 40 * MB, "a video must be MP4"),
     ("image", FILE): (IMAGE_TYPES, 5 * MB, "an image must be JPEG, PNG or WebP"),
     ("video", POSTER): (IMAGE_TYPES, 2 * MB, "a poster must be JPEG, PNG or WebP"),
+    ("animation", POSTER): (IMAGE_TYPES, 2 * MB, "a poster must be JPEG, PNG or WebP"),
 }
 
 
@@ -55,7 +56,9 @@ class ExerciseMediaService:
         rule = RULES.get((kind, role))
         if rule is None:
             if role == POSTER:
-                raise ValidationError("Only a video has a poster.")
+                raise ValidationError("Only a video or a 3D animation has a poster.")
+            if kind == "animation":
+                raise ValidationError("A 3D animation has no uploaded file: paste its movement data.")
             raise ValidationError("A YouTube row has no uploaded file.")
 
         types, max_bytes, words = rule

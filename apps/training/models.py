@@ -39,6 +39,7 @@ from django.utils import timezone as django_timezone
 
 from apps.sports.models import Sport, SportPosition
 from apps.training import catalog
+from apps.training.animation import validate_animation
 from shared.models import BaseUUIDModel
 
 YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -322,15 +323,22 @@ class Exercise(CleanOnSave, BaseUUIDModel):
 
 class ExerciseMedia(CleanOnSave, BaseUUIDModel):
     """
-    A clip, a picture or a YouTube segment for one exercise. Uploads go
-    through ``ExerciseMediaService`` (the admin only). Deleting a row deletes
-    its objects after commit (``apps/training/signals.py``).
+    A clip, a picture, a YouTube segment or a 3D animation for one exercise.
+    Uploads go through ``ExerciseMediaService`` (the admin only). Deleting a
+    row deletes its objects after commit (``apps/training/signals.py``).
+
+    An animation is movement data in ``animation`` (``apps/training/animation.py``),
+    plus an optional poster. Only a detail reads that column: every list defers
+    it (``active_media_prefetch``).
     """
 
     class Kind(models.TextChoices):
         VIDEO = "video", "Video"
         YOUTUBE = "youtube", "YouTube"
         IMAGE = "image", "Image"
+        ANIMATION = "animation", "3D animation"
+
+    ANIMATION_LABEL = "3D"
 
     exercise = models.ForeignKey(Exercise, on_delete=models.CASCADE, related_name="media")
     kind = models.CharField(max_length=10, choices=Kind.choices)
@@ -341,9 +349,10 @@ class ExerciseMedia(CleanOnSave, BaseUUIDModel):
     # video and image
     file_key = models.CharField(max_length=300, blank=True)
     file_url = models.URLField(max_length=500, blank=True)
-    # video
+    # video and animation
     poster_key = models.CharField(max_length=300, blank=True)
     poster_url = models.URLField(max_length=500, blank=True)
+    # video
     duration_seconds = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
     width = models.PositiveIntegerField(null=True, blank=True)
     height = models.PositiveIntegerField(null=True, blank=True)
@@ -354,6 +363,11 @@ class ExerciseMedia(CleanOnSave, BaseUUIDModel):
     end_seconds = models.PositiveIntegerField(null=True, blank=True)
     credit = models.CharField(max_length=80, blank=True, help_text="The channel's name.")
     source_url = models.URLField(max_length=500, blank=True)
+    # animation
+    animation = models.JSONField(
+        null=True, blank=True,
+        help_text="3D animation only: the drill's movement data (apps/training/animation.py).",
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -376,6 +390,18 @@ class ExerciseMedia(CleanOnSave, BaseUUIDModel):
         has_file = bool(self.file_key) or self._pending("file")
         has_poster = bool(self.poster_key) or self._pending("poster")
         exercise = self.exercise if self.exercise_id else None
+
+        if kind == self.Kind.ANIMATION:
+            if exercise is not None and exercise.is_custom:
+                raise ValidationError("A custom exercise can only have its own YouTube link.")
+            if has_file or self.file_url or self.duration_seconds is not None:
+                raise ValidationError("An animation has no uploaded file, only a poster.")
+            if self.youtube_id or self.end_seconds is not None or self.start_seconds or self.credit or self.source_url:
+                raise ValidationError("YouTube fields are only for a YouTube row.")
+            validate_animation(self.animation)
+            return
+        if self.animation is not None:
+            raise ValidationError("Movement data is only for a 3D animation row.")
 
         if kind == self.Kind.YOUTUBE:
             if not YOUTUBE_ID_RE.match(self.youtube_id or ""):
