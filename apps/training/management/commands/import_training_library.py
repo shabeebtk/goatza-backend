@@ -29,7 +29,9 @@ The shape (``"version": 1``)::
                      "attempts", "weight_kg", "rest_seconds"},
         "access": "free"|"pro", "order",
         "media": [{"kind": "youtube", "label", "youtube_id", "start_seconds",
-                   "end_seconds", "credit", "source_url"}]}],
+                   "end_seconds", "credit", "source_url"},
+                  {"kind": "animation", "label" ("3D"), "animation": {...}
+                   (apps/training/animation.py), "is_active"}]}],
      "routines": [{
         "slug", "name", "description", "sports", "focus", "level", "access",
         "goals": ["<key>"...], "order",
@@ -42,7 +44,8 @@ The shape (``"version": 1``)::
         "weeks": [{"number", "title", "notes",
                    "days": [{"routine": "<slug>", "title"?, "notes"?}]}]}]}
 
-YouTube media merge by ``youtube_id``; uploaded files are never touched.
+YouTube media merge by ``youtube_id``, 3D animations by ``label``; uploaded
+files (an animation's poster too) are never touched.
 A routine's items are REPLACED on update. ``easier`` / ``harder`` are
 resolved after every exercise row exists. Programs come after the routines,
 so a program can use a routine created by the same file (``--publish``

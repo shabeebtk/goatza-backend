@@ -121,7 +121,7 @@ class ExerciseMediaForm(forms.ModelForm):
     )
     upload_poster = forms.FileField(
         label="Upload poster", required=False,
-        help_text="Video only: JPEG / PNG / WebP ≤ 2 MB.",
+        help_text="Video or 3D animation: JPEG / PNG / WebP ≤ 2 MB.",
     )
 
     class Meta:
@@ -166,6 +166,7 @@ class ExerciseMediaInline(admin.StackedInline):
         "kind", "label", "order", "is_active",
         "upload_file", "file_link", "upload_poster", "poster_link",
         "duration_seconds", "width", "height", "size_bytes",
+        "animation",
         "youtube_id", "start_seconds", "end_seconds", "credit", "source_url",
     )
 

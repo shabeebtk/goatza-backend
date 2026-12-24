@@ -20,8 +20,8 @@ from apps.admin_mcp.tools.base import ToolOutcome, tool
         "`manage.py import_training_library` (the guide has an outline). "
         "Never deletes. Reports created / updated / skipped per row, with "
         "the reason for every skip. `publish` publishes the rows it creates. "
-        "Only YouTube media comes in this way: attach an uploaded video with "
-        "run_script and media.attach_to_exercise."
+        "YouTube clips and 3D animations come in this way: attach an uploaded "
+        "video, or an animation's poster, with run_script and the media helpers."
     ),
     schema={
         "type": "object",

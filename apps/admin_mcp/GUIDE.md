@@ -111,6 +111,11 @@ its earliest owner, or the member you name), `is_preview`, and `media`:
 - `media.attach_to_exercise(exercise, inbox_id, label="")` — a LIBRARY
   exercise only (MP4 ≤ 40 MB with its poster, or an image ≤ 5 MB);
   `media=<an existing row>` replaces that row's file.
+- `media.set_exercise_animation(exercise, data, poster="3f9a1c2e", is_active=False)`
+  — a LIBRARY exercise's 3D animation: movement data (not code; the shape is in
+  `describe_model training.ExerciseMedia` and `apps/training/animation.py`) and
+  an inbox image as its poster. One row per `label` ("3D"), updated in place;
+  whatever is left out is kept; a new row starts switched off.
 - `media.inbox_item(ref)` — the unused InboxItem (full id or short_id).
 
 Media copies run while the transaction is open; if the run rolls back they are
@@ -154,6 +159,34 @@ print("attached", row.kind, row.file_url if not is_preview else "(preview)")
 
 Check a service's real signature with `describe_model` (it lists each app's
 service functions) before calling it; the examples show the shape.
+
+## 5b. 3D drill animations
+
+A drill's movement as DATA (never code); the app's one 3D player draws it, so a
+new drill needs no deploy. Metres and seconds; the player faces +z, his RIGHT
+side is -x, the turf is y = 0; every key's time is inside one loop and rises.
+
+```python
+data = {
+    "v": 1, "loop": 0.72, "view": "front",        # front / side / back / top
+    # the ANKLE (0.107 high when standing); turn + = toes to his left, lift + = toes up, radians
+    "right_foot": [[0, "sole", 0.135, 0, 0.18, -0.025],  # [t, "sole", along, turn, lift, side]: sole on the ball
+                   [0.205, -0.11, 0.107, 0.06, -0.1, 0], ...],  # [t, x, y, z, turn, lift]
+    # "left_foot": [...]   left out = the right foot mirrored, half a loop later
+    "body": [[0, 0.035, 0.925, 0, 0.05, -0.02, 0.2], ...],  # hips: [t, x, y, z, turn, side_lean, forward_lean]
+    "ball": [[0, 0, 0.42], ...],   # [t, x, z]; with "in_air": True [t, x, z, height] (gravity between keys)
+    "touches": [[0, "R"], [0.36, "L"]],            # a foot meets the ball: it may change direction here
+    "path_from": 0, "cones": "square",             # optional; cones: square / line
+    # "travel": 2   metres forward per loop: the ground moves, feet are written in ground space
+}
+ex = M("training.Exercise").objects.get(owner__isnull=True, slug="toe-taps")
+row = media.set_exercise_animation(ex, data, poster="3f9a1c2e")   # starts switched OFF
+```
+
+Read an existing one first (`SELECT animation FROM training_exercise_media WHERE
+kind = 'animation'`) and stay close to it. A leg reaches 0.88 m from the hip, the
+ball's radius is 0.11. The person checks the drill in the app before
+`media.set_exercise_animation(ex, is_active=True)`.
 
 ## 6. The tools
 

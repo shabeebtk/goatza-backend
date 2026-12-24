@@ -105,12 +105,12 @@ def _active_media(exercise):
 
 def exercise_thumb(exercise):
     """
-    The first active video's poster, else the first image, else the first
-    YouTube clip's hqdefault, else None.
+    The first active video's or animation's poster, else the first image,
+    else the first YouTube clip's hqdefault, else None.
     """
     media = _active_media(exercise)
     for row in media:
-        if row.kind == "video" and row.poster_url:
+        if row.kind in ("video", "animation") and row.poster_url:
             return row.poster_url
     for row in media:
         if row.kind == "image" and row.file_url:
@@ -184,6 +184,9 @@ def media_payload(row) -> dict:
         "duration_seconds": catalog.number(row.duration_seconds),
         "width": row.width,
         "height": row.height,
+        # Only an animation row reads the column: a list defers it, so touching
+        # it for another kind would cost a query per row.
+        "animation": row.animation if row.kind == "animation" else None,
     }
 
 
