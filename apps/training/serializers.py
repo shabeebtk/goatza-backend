@@ -187,6 +187,8 @@ def media_payload(row) -> dict:
         # Only an animation row reads the column: a list defers it, so touching
         # it for another kind would cost a query per row.
         "animation": row.animation if row.kind == "animation" else None,
+        # Switched off: only staff are ever sent one (``visible_exercise``).
+        "draft": not row.is_active,
     }
 
 
@@ -221,7 +223,10 @@ def exercise_detail(exercise, *, has_pro, pb, pbs, last) -> dict:
         "positions": [position.name for position in exercise.positions.all()],
         "easier": _variant(exercise.easier),
         "harder": _variant(exercise.harder),
-        "media": [media_payload(row) for row in _active_media(exercise)],
+        "media": [
+            media_payload(row)
+            for row in [*_active_media(exercise), *getattr(exercise, "draft_media", [])]
+        ],
         "pbs": pbs,
         "last": last,
     })

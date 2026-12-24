@@ -42,7 +42,7 @@ def changed(**fields):
 class AnimationDataTests(SimpleTestCase):
 
     def test_every_seeded_drill_is_valid(self):
-        self.assertEqual(len(DRILLS), 7)
+        self.assertEqual(len(DRILLS), 13)
         for slug, data in DRILLS.items():
             with self.subTest(slug):
                 validate_animation(data)
@@ -52,7 +52,9 @@ class AnimationDataTests(SimpleTestCase):
         cases = [
             (None, "must be an object"),
             ([], "must be an object"),
-            (changed(v=2), "v must be 1"),
+            (changed(v=3), "v must be 1 or 2"),
+            (changed(v=True), "v must be 1 or 2"),
+            (changed(props=[]), "unknown field props (that takes v 2)"),
             (changed(script="alert(1)"), "unknown field script"),
             (changed(loop=0), "loop must be"),
             (changed(loop=float("nan")), "loop must be"),
@@ -77,6 +79,60 @@ class AnimationDataTests(SimpleTestCase):
         ]
         for data, message in cases:
             with self.subTest(message):
+                with self.assertRaises(ValidationError) as caught:
+                    validate_animation(data)
+                self.assertIn(message, " ".join(caught.exception.messages))
+
+    def test_the_kit_of_version_2(self):
+        squat = DRILLS["bodyweight-squats"]
+        hands = [[0, "body", -0.1, 0, 0.4], [1, "free"]]
+        hall = [[0, -0.1, 1, 0.4], [1, -0.1, 1, 0.4]]
+        cases = [
+            # (what is added to a squat, the refusal or None)
+            ({}, None),
+            ({"in_air": True}, "unknown field in_air"),
+            ({"right_hand": hands, "left_hand": "same"}, None),
+            ({"right_hand": hall, "left_hand": hands, "elbows": "down", "look": [0, 1, 2]}, None),
+            ({"right_hand": None, "left_hand": "same"}, "needs a right_hand"),
+            ({"right_hand": [[0, "body", 1, 1], [1, "free"]]}, "right_hand[0] must be 4 values"),
+            ({"left_hand": "mirror"}, "left_hand must be one of"),
+            ({"left_foot": "opposite"}, "left_foot must be one of"),
+            ({"elbows": "sideways"}, "elbows must be one of"),
+            ({"look": "there"}, "look must be"),
+            ({"travel": [1, -2]}, None),
+            ({"travel": [1, 2, 3]}, "travel must be"),
+            ({"ball": [[0, 0, 1], [0.5, 0, 3, 1.2], [1, "gone"]], "touches": [[0, "head"]], "path_from": 0}, None),
+            ({"ball": [[0, "gone"], [1, 0, 1]]}, "ball can't start"),
+            ({"ball": [[0, "hands", 1], [1, 0, 1]]}, "no such player"),
+            ({"ball": [[0, "hands", 1], [1, 0, 1]], "others": [{"at": [0, 3], "turn": 3.14}]}, None),
+            ({"others": [{"at": [0, 3]}] * 4}, "others must be a list of at most 3"),
+            ({"others": [{"turn": 1}]}, "others[0].at must be"),
+            ({"others": [{"at": [0, 3], "ball": []}]}, "others[0] has an unknown field: ball"),
+            ({"others": [{"at": [0, 3], "body": [[0, 0, 0.9, 0, 0, 0, 0]]}]}, "others[0].body needs"),
+            ({"body": [[0, *[0] * 6], [1, *[0] * 9]]}, "as many values"),
+            ({"props": [{"type": "goal", "at": [0, 5], "width": 3, "height": 2}]}, None),
+            ({"props": [{"type": "cone", "at": [0, 1], "repeat": {"count": 8, "step": [0, 1]}}]}, None),
+            ({"props": [{"type": "spaceship"}]}, "props[0].type must be one of"),
+            ({"props": [{"type": "goal", "count": 3}]}, "props[0] (goal) has an unknown field: count"),
+            ({"props": [{"type": "goal", "width": 90}]}, "width must be"),
+            ({"props": [{"type": "cone", "colour": "pink"}]}, "colour must be one of"),
+            ({"props": [{"type": "cone", "at": [1]}]}, "at must be"),
+            ({"props": [{"type": "dumbbell", "hold": "teeth"}]}, "hold must be one of"),
+            ({"props": [{"type": "band", "from": "right_hand", "to": [0, 1, 2]}]}, None),
+            ({"props": [{"type": "band", "from": "there"}]}, "from must be"),
+            ({"props": [{"type": "line", "points": [[0, 0]]}]}, "points must be"),
+            ({"props": [{"type": "ball", "keys": [[0, 0, 0, 0], [9, 0, 0, 0]]}]}, "times must rise"),
+            ({"props": [{"type": "cone", "repeat": {"count": 40, "step": [0, 1]}}] * 6}, "more than 200 things"),
+            ({"camera": {"at": [0, 1, 0], "fit": [3, 2], "side": {"fit": [2, 2]}, "follow": True}}, None),
+            ({"camera": {"zoom": 2}}, "camera has an unknown field: zoom"),
+            ({"camera": {"fit": [99, 2]}}, "camera.fit must be"),
+        ]
+        for extra, message in cases:
+            data = {**copy.deepcopy(squat), **extra}
+            with self.subTest(extra=extra):
+                if message is None:
+                    validate_animation(data)
+                    continue
                 with self.assertRaises(ValidationError) as caught:
                     validate_animation(data)
                 self.assertIn(message, " ".join(caught.exception.messages))
@@ -132,6 +188,20 @@ class AnimationRowTests(TrainingTestBase):
         locked = self.client.get(f"{BASE}/exercises/{self.pro_drill.id}").data["data"]
         self.assertTrue(locked["locked"])
         self.assertEqual(locked["media"], [])
+
+    def test_staff_see_a_drill_that_is_off_and_nobody_else_does(self):
+        self.row(is_active=False, poster_key="p.webp", poster_url="https://x.test/p.webp").save()
+        url = f"{BASE}/exercises/{self.toe_taps.id}"
+        self.assertEqual(self.client.get(url).data["data"]["media"], [])
+        self.player.is_staff = True
+        self.player.save(update_fields=["is_staff"])
+        data = self.client.get(url).data["data"]
+        self.assertEqual([(row["kind"], row["draft"]) for row in data["media"]], [("animation", True)])
+        # It is not the exercise's thumbnail, or one of its kinds of media, until it is on.
+        self.assertIsNone(data["thumb_url"])
+        self.assertEqual(data["media_kinds"], [])
+        self.toe_taps.media.update(is_active=True)
+        self.assertEqual([row["draft"] for row in self.client.get(url).data["data"]["media"]], [False])
 
     def test_the_list_never_reads_the_column(self):
         self.row().save()

@@ -12,6 +12,7 @@ from apps.training.errors import invalid, not_found
 from apps.training.models import Exercise, SessionExercise, TrainingSettings
 from apps.training.selectors.common import (
     bests_for,
+    draft_animations_prefetch,
     exercise_queryset,
     history_limit,
     last_times,
@@ -155,15 +156,18 @@ def visible_exercise(user, exercise_id):
     """
     A library row that is published, or their own not-deleted custom one.
     Anything else — someone else's, unpublished, deleted, never there — is
-    the same not_found.
+    the same not_found. Staff also get the 3D drills that are switched off
+    (``draft_media``), so a new one is seen in the app before players see it.
     """
-    exercise = (
+    queryset = (
         exercise_queryset(with_animation=True)
         .select_related("easier", "harder")
         .prefetch_related("positions")
         .filter(visible_exercises_q(user), id=exercise_id)
-        .first()
     )
+    if user.is_staff:
+        queryset = queryset.prefetch_related(draft_animations_prefetch())
+    exercise = queryset.first()
     if exercise is None:
         raise not_found()
     return exercise

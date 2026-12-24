@@ -164,28 +164,71 @@ service functions) before calling it; the examples show the shape.
 
 A drill's movement as DATA (never code); the app's one 3D player draws it, so a
 new drill needs no deploy. Metres and seconds; the player faces +z, his RIGHT
-side is -x, the turf is y = 0; every key's time is inside one loop and rises.
+side is -x, the turf is y = 0; angles are radians; every key's time is inside one
+loop and rises. New drills use `"v": 2`.
 
 ```python
 data = {
-    "v": 1, "loop": 0.72, "view": "front",        # front / side / back / top
-    # the ANKLE (0.107 high when standing); turn + = toes to his left, lift + = toes up, radians
-    "right_foot": [[0, "sole", 0.135, 0, 0.18, -0.025],  # [t, "sole", along, turn, lift, side]: sole on the ball
-                   [0.205, -0.11, 0.107, 0.06, -0.1, 0], ...],  # [t, x, y, z, turn, lift]
-    # "left_foot": [...]   left out = the right foot mirrored, half a loop later
-    "body": [[0, 0.035, 0.925, 0, 0.05, -0.02, 0.2], ...],  # hips: [t, x, y, z, turn, side_lean, forward_lean]
-    "ball": [[0, 0, 0.42], ...],   # [t, x, z]; with "in_air": True [t, x, z, height] (gravity between keys)
-    "touches": [[0, "R"], [0.36, "L"]],            # a foot meets the ball: it may change direction here
-    "path_from": 0, "cones": "square",             # optional; cones: square / line
-    # "travel": 2   metres forward per loop: the ground moves, feet are written in ground space
+    "v": 2, "loop": 2.2, "view": "back",           # opens on front / side / back / top
+    # the ANKLE (0.107 high when standing): [t, x, y, z, turn, lift] or with a 7th value, roll.
+    # turn + = toes to his left, lift + = toes up. The sole on the ball: [t, "sole", along, turn, lift, side]
+    "right_foot": [[0, -0.16, 0.107, 0.12, -0.12, 0], ...],
+    "left_foot": "alternate",                       # or "same", or its own keys. Left out = "alternate":
+                                                    # the right foot mirrored, half a loop later
+    # the hips: [t, x, y, z, turn, side_lean, forward_lean, twist, hip_pitch, hip_roll] (the last three optional)
+    "body": [[0, 0.02, 0.925, 0.04, 0, 0, 0.16], ...],   # standing: y 0.95
+    # the WRIST: [t, x, y, z] in the hall, [t, "body", x, y, z] from the middle of the chest, [t, "free"].
+    "right_hand": [[0, "body", -0.24, -0.3, 0.05], ...], "left_hand": "same",   # left out = arms swing by themselves
+    "elbows": "auto", "look": "ball",               # auto/out/back/down/up; "ball", "ahead" or [x, y, z]
+    # each ball key says how it goes on: [t, x, z] rolls, [t, x, z, y] flies, [t, "hands"], [t, "hands", 1]
+    # (held by the first of others), [t, "gone"] (out of the picture). A kick off the turf needs both:
+    "ball": [[0, 0, 0.4], [0.39, 0, 0.4], [0.4, 0, 0.4, 0.11], [0.8, 0.5, 5, 1.4], ...],
+    "touches": [[0.4, "R"], [0.8, "bounce"]],       # where it may turn sharply: R, L, right_thigh, left_thigh,
+                                                    # head, chest, right_hand, left_hand, bounce (wall, post)
+    "path_from": 0,                                 # draw the ball's path; left out = none
+    "travel": 0,                                    # metres per loop the ground moves under him, forward or [x, z];
+                                                    # feet are then in ground space: z on the turf + speed * t
+    "props": [{"type": "wall", "at": [0, 3], "width": 2.2, "height": 0.9}],
+    "others": [{"at": [0, 2.5], "turn": 3.1416}],   # up to 3 more players, in their own space; they stand easy
+                                                    # unless given right_foot, left_foot, body, hands
+    "camera": {"at": [0, 0.82, 0.7], "fit": [2.3, 2.15],     # the middle, and the metres that must fit [wide, high]
+               "side": {"at": [0, 0.8, 1.25], "fit": [3.5, 2]}},   # another frame for the side view of a long drill;
+                                                    # "follow": True goes with him
 }
-ex = M("training.Exercise").objects.get(owner__isnull=True, slug="toe-taps")
-row = media.set_exercise_animation(ex, data, poster="3f9a1c2e")   # starts switched OFF
+ex = M("training.Exercise").objects.get(owner__isnull=True, slug="one-touch-wall-passes")
+row = media.set_exercise_animation(ex, data, poster="3f9a1c2e")   # starts switched OFF; poster can come later
 ```
 
-Read an existing one first (`SELECT animation FROM training_exercise_media WHERE
-kind = 'animation'`) and stay close to it. A leg reaches 0.88 m from the hip, the
-ball's radius is 0.11. The person checks the drill in the app before
+**Props.** `at` is `[x, z]` on the turf or `[x, y, z]`; all take `turn`, `tilt`, `roll`,
+`colour` (white black grey green orange yellow red blue wood), `repeat: {"count", "step": [x, z]}`,
+`keys: [[t, x, y, z, turn, tilt, roll]]` (it moves) and `hold` (right_hand, left_hand, hands, shoulders,
+chest, hips, right_foot, left_foot). A goal and a wall are open towards -z, so one in front of him needs no turn.
+
+| Type | Sizes |
+|---|---|
+| cone, tall_cone, pole, flag, dummy (a mannequin to beat), ring | radius, height; flag also width |
+| hurdle, goal, wall (rebound board) | width, height; goal also depth |
+| ladder | count, gap, width: starts at `at`, runs along +z |
+| ball | a spare one |
+| box, bench, mat, pullup_bar | width, height, depth / length |
+| dumbbell, barbell, kettlebell, medicine_ball | length, radius |
+| band | `from`, `to`: a hold name or `[x, y, z]`; stretched between them every frame |
+| skipping_rope | `turns` per loop; under his feet at t = 0 |
+| block, cylinder, sphere, rod | anything without a name: width/height/depth, radius, `from`/`to` |
+| line, circle, zone | on the turf: `points`, width, `dashed`, `arrow`; radius; width × depth |
+
+**Rules of thumb.** Keep it physical: a leg reaches 0.88 m from the hip and an arm 0.54 m from the
+shoulder; the ball's radius is 0.11 and the inside of the foot meets it with the ankle 0.155 behind its
+middle; the first and the last pose join up. Lying down: `forward_lean` AND `hip_pitch` about 1.5 (face down)
+or -1.5 (on his back), hips 0.13 to 0.3 high, on his toes `lift` -1.3 with the ankle 0.17 high. Hands flat on
+the floor: y 0.05. In a drill where the ground moves, whatever stands on it must repeat every `travel` metres.
+
+**The flow.** Read one or two existing drills that are close and start from them
+(`SELECT e.slug, m.animation FROM training_exercise_media m JOIN training_exercises e ON e.id = m.exercise_id
+WHERE m.kind = 'animation'`): squats, sprints, wall passes, shots, ladder and plank show most of the kit. Preview
+(the check answers with a sentence), commit switched off, and give the person the link
+(`https://goatza.com/training/exercises/<id>`): a staff account sees a drill that is off, marked "Not live yet",
+and players don't. You can't see it from here, so ask how it looks. Then
 `media.set_exercise_animation(ex, is_active=True)`.
 
 ## 6. The tools

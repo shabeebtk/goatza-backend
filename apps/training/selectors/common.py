@@ -156,6 +156,17 @@ def active_media_prefetch(prefix="", *, with_animation=False):
     )
 
 
+def draft_animations_prefetch():
+    """The 3D drills that are switched off, for staff to look at before anyone else does."""
+    return Prefetch(
+        "media",
+        queryset=ExerciseMedia.objects.filter(
+            is_active=False, kind=ExerciseMedia.Kind.ANIMATION,
+        ).order_by("order", "created_at"),
+        to_attr="draft_media",
+    )
+
+
 def exercise_queryset(*, with_animation=False):
     """``with_animation=True`` for a detail only (see ``_active_media_rows``)."""
     return (

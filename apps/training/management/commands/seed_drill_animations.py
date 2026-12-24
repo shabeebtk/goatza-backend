@@ -1,5 +1,5 @@
 """
-Seed the first 3D drill animations from ``apps/training/data/drill_animations.json``
+Seed the library's 3D drill animations from ``apps/training/data/drill_animations.json``
 (slug → movement data, the shape in ``apps/training/animation.py``).
 
 One "3D" row per library exercise, matched by slug. A new row starts switched
